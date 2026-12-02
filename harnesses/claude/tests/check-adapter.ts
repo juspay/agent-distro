@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -186,9 +186,16 @@ test('a caller\'s settings file stays a file, copied under the cache', () => {
   assert.ok(!path.includes("'"), statement);
   // The copy is the launcher's own, under the cache, readable only by its owner.
   assert.ok(path.startsWith(join(cache, 'agent-distro', 'claude', 'settings') + '/'), path);
-  assert.equal(statSync(path).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')),
-    { alpha: { on: true }, beta: 1, gamma: 'from-file' });
+  // Mode and content come from one open handle, so the file is never checked
+  // by its path and then used by it.
+  const copy = openSync(path, 'r');
+  try {
+    assert.equal(fstatSync(copy).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(copy, 'utf8')),
+      { alpha: { on: true }, beta: 1, gamma: 'from-file' });
+  } finally {
+    closeSync(copy);
+  }
   // The same content gives the same file, and the file is read once, at launch.
   assert.equal(launchStatement(['--settings', mine], env, cwd, TABLE), statement);
   writeFileSync(join(cwd, 'mine.json'), '{"gamma":"from-file"}');
