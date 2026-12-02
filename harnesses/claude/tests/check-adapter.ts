@@ -14,7 +14,7 @@ import { test } from 'node:test';
 
 // The module under test is named by argv, as every check-adapter.ts is.
 const src = process.argv[2]!;
-const { settingsArguments } = await import(join(src, 'harness/claude.ts'));
+const { launchStatement, settingsArguments } = await import(join(src, 'harness/claude.ts'));
 
 /** Two defaults, so what one of them answers cannot stand for the other. */
 const TABLE = [
@@ -95,19 +95,89 @@ test('the shipped table leaves out attribution of Claude Code\'s own and prompt 
   }
 });
 
-test('the launcher evaluates those words, for the environment it runs in', () => {
+/** The plugin words a launcher parses before it evaluates the statement. */
+const PLUGINS = '"${launch_plugins[@]}"';
+const untouched = `set -- ${PLUGINS} "$@"`;
+
+test('the launcher prints the statement it evaluates, for the arguments it was given', () => {
   const { home, cwd } = places();
-  const words = () => {
-    const result = spawnSync(process.execPath, [join(src, 'harness/claude.ts'), 'settings'],
+  const words = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [join(src, 'harness/claude.ts'), 'settings', ...args],
       { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
-  assert.equal(words(), `${flag({ ...ATTRIBUTION, ...SUGGESTIONS }).join(' ')}\n`);
+  // No flag of the caller's: ours leads, as it always has.
+  assert.equal(words(), `set -- --settings '${JSON.stringify({ ...ATTRIBUTION, ...SUGGESTIONS })}' ${PLUGINS} "$@"\n`);
+  // A caller's flag is composed in place, from the arguments the launch passed.
+  assert.equal(words('--settings', '{"promptSuggestionEnabled":true}'),
+    `set -- ${PLUGINS} --settings '${JSON.stringify({ promptSuggestionEnabled: true, ...ATTRIBUTION })}'\n`);
+  // Every row decided is the caller's arguments untouched and nothing added.
   writeFileSync(join(cwd, '.claude/settings.json'), '{"includeCoAuthoredBy":false,"promptSuggestionEnabled":true}');
-  assert.equal(words(), '\n');
+  assert.equal(words(), `${untouched}\n`);
   // Any other usage is a launcher that no longer matches this module.
   const wrong = spawnSync(process.execPath, [join(src, 'harness/claude.ts')], { encoding: 'utf8' });
   assert.equal(wrong.status, 1);
   assert.match(wrong.stderr, /usage: claude\.ts settings/);
+});
+
+test('a caller\'s --settings keeps its place, gains what still stands, and wins its keys', () => {
+  const ALPHA = { alpha: { on: true } };
+  const BETA = { beta: 1 };
+  const merged = (caller: object, rest: object) => ({ ...caller, ...rest });
+  const pair = (caller: object, rest: object) => `set -- ${PLUGINS} --settings '${JSON.stringify(merged(caller, rest))}'`;
+  const joined = (caller: object, rest: object) => `set -- ${PLUGINS} '--settings=${JSON.stringify(merged(caller, rest))}'`;
+  /** A fresh home and launch directory, with `settings` as the user's file. */
+  const launch = (args: string[], settings?: string) => {
+    const { home, cwd } = places();
+    if (settings !== undefined) writeFileSync(join(cwd, '.claude/settings.json'), settings);
+    return { statement: launchStatement(args, { HOME: home }, cwd, TABLE), cwd };
+  };
+
+  // Inline JSON, as two words and as one.
+  assert.equal(launch(['--settings', '{"gamma":1}']).statement, pair({ gamma: 1 }, { ...ALPHA, ...BETA }));
+  assert.equal(launch(['--settings={"gamma":1}']).statement, joined({ gamma: 1 }, { ...ALPHA, ...BETA }));
+  // A caller's key decides its whole row, and the other row still stands.
+  assert.equal(launch(['--settings', '{"alpha":"ours"}']).statement, pair({ alpha: 'ours' }, BETA));
+  assert.equal(launch(['--settings', '{"alphaLegacy":true}']).statement, pair({ alphaLegacy: true }, BETA));
+  assert.equal(launch(['--settings', '{"beta":0}']).statement, pair({ beta: 0 }, ALPHA));
+  // Every row decided by the caller is the arguments untouched, not reserialized.
+  assert.equal(launch(['--settings', '{"alpha":1,"beta":2}']).statement, untouched);
+  // A file, absolute and relative to the launch directory, read at launch.
+  const absolute = join(temporary(), 'mine.json');
+  writeFileSync(absolute, '{"alpha":"from-file"}');
+  assert.equal(launch(['--settings', absolute]).statement, pair({ alpha: 'from-file' }, BETA));
+  const relative = places();
+  writeFileSync(join(relative.cwd, 'mine.json'), '{"alpha":"from-file"}');
+  assert.equal(launchStatement(['--settings', 'mine.json'], { HOME: relative.home }, relative.cwd, TABLE),
+    pair({ alpha: 'from-file' }, BETA));
+  assert.equal(launchStatement(['--settings=mine.json'], { HOME: relative.home }, relative.cwd, TABLE),
+    joined({ alpha: 'from-file' }, BETA));
+  // The value keeps its place, and the caller's other arguments keep theirs.
+  assert.equal(launch(['a', 'b', '--settings', '{"gamma":1}', 'c', 'd']).statement,
+    `set -- ${PLUGINS} "\${@:1:2}" --settings '${JSON.stringify(merged({ gamma: 1 }, { ...ALPHA, ...BETA }))}' "\${@:5:2}"`);
+  assert.equal(launch(['a', '--settings={"gamma":1}', 'c']).statement,
+    `set -- ${PLUGINS} "\${@:1:1}" '--settings=${JSON.stringify(merged({ gamma: 1 }, { ...ALPHA, ...BETA }))}' "\${@:3:1}"`);
+  // Two flags: the last counts, and an earlier one stays where it is.
+  assert.equal(launch(['--settings', '{"alpha":"one"}', '--settings', '{"beta":0}']).statement,
+    `set -- ${PLUGINS} "\${@:1:2}" --settings '${JSON.stringify(merged({ beta: 0 }, ALPHA))}'`);
+  // A `--settings` after `--` is not a flag: nothing is composed from it.
+  assert.equal(launch(['--', '--settings', '{"beta":0}']).statement,
+    `set -- --settings '${JSON.stringify({ ...ALPHA, ...BETA })}' ${PLUGINS} "$@"`);
+  assert.equal(launch(['--settings', '{"beta":0}', '--', '--settings', '{"gamma":1}']).statement,
+    `set -- ${PLUGINS} --settings '${JSON.stringify(merged({ beta: 0 }, ALPHA))}' "\${@:3:3}"`);
+  // What Claude Code refuses is passed through untouched: nothing is added.
+  const bad = join(temporary(), 'bad.json');
+  writeFileSync(bad, '{bad');
+  const array = join(temporary(), 'array.json');
+  writeFileSync(array, '[]');
+  for (const value of ['{bad', '[]', 'missing.json', bad, array, '']) {
+    assert.equal(launch(['--settings', value]).statement, untouched, value);
+    assert.equal(launch([`--settings=${value}`]).statement, untouched, value);
+  }
+  assert.equal(launch(['--settings']).statement, untouched);
+  // Every row decided by the files is untouched too.
+  assert.equal(launch(['--settings', '{"gamma":1}'], '{"alpha":1,"beta":2}').statement, untouched);
+  // A person's file and a caller's flag each decide their own keys.
+  assert.equal(launch(['--settings', '{"gamma":1}'], '{"alpha":"theirs"}').statement, pair({ gamma: 1 }, BETA));
 });

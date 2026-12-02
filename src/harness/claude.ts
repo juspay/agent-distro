@@ -16,11 +16,13 @@
  * Claude Code's transport names.
  *
  * The launcher (harnesses/claude/default.nix) also runs this module as
- * `claude.ts settings`, for the `--settings` this session asks Claude Code
- * for: `SESSION_DEFAULTS`, minus whatever the user has decided themselves.
+ * `claude.ts settings`, with the launch's arguments, for the arguments Claude
+ * Code should get: `SESSION_DEFAULTS` fill whatever the user's settings files
+ * and the launch's own `--settings` have left open, and the launcher never
+ * sends a second `--settings` of its own.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { log } from '../log.ts';
 import type { Adapter, Report } from '../plugin/launch.ts';
 import type { ModelSource } from '../models.ts';
@@ -145,23 +147,23 @@ function decidedKeys(env: NodeJS.ProcessEnv, cwd: string | undefined): Map<strin
 }
 
 /**
- * The `--settings` words for this session: every default the user has left
- * absent, in one flag, and no words at all when they have decided them all. A
- * default fills what the user did not say, as every other harness's does; the
- * flag outranks every settings file, which is why a decided one is left to
- * decide rather than overruled. Claude Code keeps only the last `--settings`,
- * so one of the user's own — the launcher puts theirs after this one —
- * replaces this whole flag, defaults and all.
+ * The defaults this launch still stands for: the table, minus every row the
+ * user's files or the caller's own `--settings` decide. A row stands down when
+ * any of its keys is named, so a caller that names `attribution` decides the
+ * whole attribution row. The caller's keys always win: only rows it has left
+ * open are added.
  */
-export function settingsArguments(
-  env: NodeJS.ProcessEnv = process.env,
-  cwd: string | undefined = workingDirectory(),
-  defaults: SessionDefault[] = SESSION_DEFAULTS,
-): string[] {
+function standingDefaults(
+  env: NodeJS.ProcessEnv,
+  cwd: string | undefined,
+  defaults: SessionDefault[],
+  caller: Record<string, unknown>,
+): Record<string, unknown> {
   const owners = decidedKeys(env, cwd);
   const settings: Record<string, unknown> = {};
   for (const { name, settings: fragment, decidedBy } of defaults) {
-    const decided = decidedBy.map((key) => owners.get(key)).find((path) => path !== undefined);
+    const decided = decidedBy.map((key) => (key in caller ? 'the caller' : owners.get(key)))
+      .find((by) => by !== undefined);
     if (decided) {
       log.claude.debug(`${name} is ${decided}'s to decide`);
       continue;
@@ -169,8 +171,124 @@ export function settingsArguments(
     log.claude.debug(`${name}: this session's default`);
     Object.assign(settings, fragment);
   }
+  return settings;
+}
+
+/**
+ * The `--settings` words for this session: every default the user has left
+ * absent, in one flag, and no words at all when they have decided them all.
+ *
+ * A launch given its own `--settings` does not get these words: launchStatement
+ * adds the standing defaults to that one instead, since Claude Code keeps only
+ * the last `--settings` and a second flag would replace it whole.
+ */
+export function settingsArguments(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string | undefined = workingDirectory(),
+  defaults: SessionDefault[] = SESSION_DEFAULTS,
+): string[] {
+  const settings = standingDefaults(env, cwd, defaults, {});
   if (!Object.keys(settings).length) return [];
   return ['--settings', shellQuote(JSON.stringify(settings))];
+}
+
+/**
+ * The caller's `--settings`, as the launch spelled it: the last one before a
+ * `--`, which is the one Claude Code obeys. A pair keeps its value at `index +
+ * 1`; a joined one carries it in the same word.
+ */
+type CallerSettings = { index: number; value: string | undefined; joined: boolean };
+
+function callerSettings(args: string[]): CallerSettings | undefined {
+  let found: CallerSettings | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === '--') break;
+    if (arg === '--settings') found = { index, value: args[index + 1], joined: false };
+    else if (arg.startsWith('--settings=')) found = { index, value: arg.slice('--settings='.length), joined: true };
+  }
+  return found;
+}
+
+/** Whether `value` is a settings object: a JSON object, not an array. */
+function isSettings(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseSettings(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isSettings(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The settings object a caller's `--settings` value names: inline JSON, or a
+ * file holding one found from the launch directory. What Claude Code refuses —
+ * bad JSON, an array, a missing file, no value — is not readable here either,
+ * and is passed through untouched for Claude Code to refuse in its own words.
+ */
+function callerObject(value: string | undefined, cwd: string | undefined): Record<string, unknown> | undefined {
+  if (value === undefined) return undefined;
+  const inline = parseSettings(value);
+  if (inline) return inline;
+  try {
+    return parseSettings(decodeUtf8(readFileSync(resolve(cwd ?? '.', value))));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The plugin words the launcher parses for this session, named in the statement. */
+const PLUGIN_WORDS = '"${launch_plugins[@]}"';
+
+/** The caller's arguments `[from, to)`, as the positions they still hold. */
+function argumentSlice(from: number, to: number): string {
+  if (from >= to) return '';
+  return '"${@:' + String(from + 1) + ':' + String(to - from) + '}"';
+}
+
+/**
+ * One shell statement for this launch's arguments: the plugin words, then the
+ * caller's arguments with its `--settings` value replaced when this session
+ * still stands for a default the caller left open. The caller's arguments are
+ * named by position and not quoted again; only the one settings value is. With
+ * no caller flag the statement is the launcher's own flag first, as before, and
+ * with nothing to add it is the caller's arguments untouched.
+ *
+ * The launcher parses its plugin words into an array named `launch_plugins` and
+ * evaluates this statement.
+ */
+export function launchStatement(
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string | undefined = workingDirectory(),
+  defaults: SessionDefault[] = SESSION_DEFAULTS,
+): string {
+  const untouched = `set -- ${PLUGIN_WORDS} "$@"`;
+  const flag = callerSettings(args);
+  if (!flag) {
+    const words = settingsArguments(env, cwd, defaults);
+    return words.length ? `set -- ${words.join(' ')} ${PLUGIN_WORDS} "$@"` : untouched;
+  }
+  const caller = callerObject(flag.value, cwd);
+  if (!caller) return untouched;
+  const standing = standingDefaults(env, cwd, defaults, caller);
+  if (!Object.keys(standing).length) return untouched;
+  // The caller's value stays where it was, in the spelling it used.
+  const merged = JSON.stringify({ ...caller, ...standing });
+  const replaced = flag.joined
+    ? shellQuote(`--settings=${merged}`)
+    : `--settings ${shellQuote(merged)}`;
+  return [
+    'set --',
+    PLUGIN_WORDS,
+    argumentSlice(0, flag.index),
+    replaced,
+    argumentSlice(flag.index + (flag.joined ? 1 : 2), args.length),
+  ].filter(Boolean).join(' ');
 }
 
 /** Claude Code has no command that lists its models: one is named with `--model`. */
@@ -189,7 +307,7 @@ export const adapter: Adapter<Inputs, Inputs> = {
 };
 
 if (import.meta.main) {
-  const [mode] = process.argv.slice(2);
+  const [mode, ...args] = process.argv.slice(2);
   if (mode !== 'settings') throw new Error(`usage: claude.ts settings (not ${JSON.stringify(mode)})`);
-  process.stdout.write(settingsArguments().join(' ') + '\n');
+  process.stdout.write(launchStatement(args) + '\n');
 }
