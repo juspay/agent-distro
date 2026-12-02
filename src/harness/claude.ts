@@ -296,8 +296,10 @@ export function launchStatement(
     // cache, so a secret the file holds never reaches the command line and a
     // file too large for one argument still starts. A launch with nowhere to
     // keep it passes the caller's arguments untouched and says so, as a launch
-    // does for plugins it cannot translate.
-    const cache = cacheRootIfAny(env);
+    // does for plugins it cannot translate. The label names what needs the
+    // cache, so a bad XDG_CACHE_HOME is not reported under the plugins
+    // variable this launch never set.
+    const cache = cacheRootIfAny(env, 'claude --settings');
     if (cache === null) {
       log.claude.warn('no cache for the composed settings: XDG_CACHE_HOME and HOME are unset; '
         + "passing the launch's --settings as given, without this session's defaults");

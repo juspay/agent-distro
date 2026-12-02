@@ -213,3 +213,17 @@ test('a flag\'s value is never read as another flag', () => {
   assert.equal(launchStatement(['--settings', '--settings={"a":1}', 'tail'], { HOME: home }, cwd, TABLE),
     untouched);
 });
+
+test('a cache that cannot be used names the settings, not the plugin variable', () => {
+  const { home, cwd } = places();
+  const mine = join(temporary(), 'mine.json');
+  writeFileSync(mine, '{"gamma":"from-file"}');
+  assert.throws(
+    () => launchStatement(['--settings', mine], { HOME: home, XDG_CACHE_HOME: 'relative' }, cwd, TABLE),
+    (error: Error) => {
+      assert.equal(error.message,
+        'claude --settings: XDG_CACHE_HOME must be an absolute path, not "relative"');
+      return true;
+    },
+  );
+});
