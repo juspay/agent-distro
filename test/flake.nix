@@ -232,7 +232,7 @@
               check "inline JSON, two words"
 
               call=( "''${args[@]}" '--settings={"autoCompactEnabled":true}' )
-              expect=( "''${args[@]}" '--settings={"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false,"autoCompactEnabled":true}' )
+              expect=( "''${args[@]}" "--settings=$composed" )
               check "inline JSON, one word"
 
               # A settings file stays a file: the composed one is the launcher's

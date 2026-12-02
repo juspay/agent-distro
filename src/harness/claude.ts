@@ -262,6 +262,33 @@ function argumentSlice(from: number, to: number): string {
 }
 
 /**
+ * The settings value Claude Code is given: inline JSON as it was, or the path
+ * of the composed copy when the caller's settings came from a file. A launch
+ * with nowhere to keep that copy gives no value, and says so.
+ */
+function settingsValue(
+  caller: CallerValue,
+  standing: Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  // The caller's keys always win, whatever a row's `decidedBy` names.
+  const merged = { ...standing, ...caller.settings };
+  if (!caller.file) return JSON.stringify(merged);
+  // A file stays a file: the composed settings are kept by content under the
+  // cache, so a secret the file holds never reaches the command line and a
+  // file too large for one argument still starts. The label names what needs
+  // the cache, so a bad XDG_CACHE_HOME is not reported under the plugins
+  // variable this launch never set.
+  const cache = cacheRootIfAny(env, 'claude --settings');
+  if (cache === null) {
+    log.claude.warn('no cache for the composed settings: XDG_CACHE_HOME and HOME are unset; '
+      + "passing the launch's --settings as given, without this session's defaults");
+    return undefined;
+  }
+  return writeAddressed(join(cache, 'claude', 'settings'), merged);
+}
+
+/**
  * One shell statement for this launch's arguments: the plugin words, then the
  * caller's arguments with its `--settings` value replaced when this session
  * still stands for a default the caller left open. The caller's arguments are
@@ -288,28 +315,8 @@ export function launchStatement(
   if (!caller) return untouched;
   const standing = standingDefaults(env, cwd, defaults, caller.settings);
   if (!Object.keys(standing).length) return untouched;
-  // The caller's keys always win, whatever a row's `decidedBy` names.
-  const merged = { ...standing, ...caller.settings };
-  let value: string;
-  if (caller.file) {
-    // A file stays a file: the composed settings are kept by content under the
-    // cache, so a secret the file holds never reaches the command line and a
-    // file too large for one argument still starts. A launch with nowhere to
-    // keep it passes the caller's arguments untouched and says so, as a launch
-    // does for plugins it cannot translate. The label names what needs the
-    // cache, so a bad XDG_CACHE_HOME is not reported under the plugins
-    // variable this launch never set.
-    const cache = cacheRootIfAny(env, 'claude --settings');
-    if (cache === null) {
-      log.claude.warn('no cache for the composed settings: XDG_CACHE_HOME and HOME are unset; '
-        + "passing the launch's --settings as given, without this session's defaults");
-      return untouched;
-    }
-    value = writeAddressed(join(cache, 'claude', 'settings'), merged);
-  } else {
-    // Inline JSON was on the command line before the launcher saw it.
-    value = JSON.stringify(merged);
-  }
+  const value = settingsValue(caller, standing, env);
+  if (value === undefined) return untouched;
   // The caller's value stays where it was, in the spelling it used.
   const replaced = flag.joined
     ? shellQuote(`--settings=${value}`)
