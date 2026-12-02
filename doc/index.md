@@ -277,6 +277,21 @@ A plugin named by a flake reference rather than a directory goes on `AI_PROFILE`
 [^no-pile-up]: So old versions of an edited checkout and translations for an older agent-distro do not pile up.
 [^undo]: Claude Code and OMP take them as arguments, OpenCode in its session config, and Codex through `-c` overrides; Codex keeps an inert copy in its plugin cache, removed once unused for 14 days. Pi only reads its own files, so it records what a launch added and its next launch, whenever that is, takes it back.
 
+### Settings at launch
+
+A Claude Code launch settles two things the harness would otherwise do: it writes no `Co-Authored-By:` trailer into the commits and pull request descriptions it writes, and it shows no guessed next prompt in the input box. A settings file of yours decides a row by naming one of its keys. Claude Code obeys only the last `--settings` it is given, so the launcher never puts one beside yours: it adds what still stands to the one you passed.
+
+```sh
+claude --settings mine.json
+```
+
+- **Your `--settings` is kept, and filled.** The last `--settings <value>` or `--settings=<value>` before a `--` is read — inline JSON, or a file found from the launch directory — and the rows your settings files and your own keys leave open are added to that one value. Your keys always win, and your other arguments reach Claude Code untouched.
+- **A value Claude Code cannot read** — bad JSON, an array, a missing file, no value — is passed through untouched, and nothing is added; Claude Code refuses it in its own words.
+- **Programs that start the launcher pass only their own settings.** The launcher adds this session's defaults to them. A second copy of the defaults is not needed, and it would override the person's own settings.
+- **To drop a default**, name its key in your own settings: `attribution` (or the deprecated `includeCoAuthoredBy`), or `promptSuggestionEnabled` with `true` to have the guesses back.[^settings-table]
+
+[^settings-table]: The table is `SESSION_DEFAULTS` in [src/harness/claude.ts](https://github.com/juspay/agent-distro/blob/main/src/harness/claude.ts); the harness README explains each row.
+
 ## Install and keep updated {#install}
 
 The Home Manager module puts every harness on your `PATH` and keeps them on the latest build: it checks four times a day,[^update-hours] installs only what the binary cache already holds, and never compiles.
