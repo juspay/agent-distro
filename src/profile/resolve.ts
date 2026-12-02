@@ -228,9 +228,12 @@ const isDescriptions = (value: unknown): value is Described[] =>
   && value.every((entry) => isObject(entry) && isString(entry.root) && isString(entry.description));
 
 export function isResolved(value: unknown): value is Resolved {
-  return isInEffect(value) && isStrings(value.plugins)
-    && envProblem(value.env) === null && settingsProblem(value.settings) === null && isStrings(value.paths)
-    && (value.descriptions === undefined || isDescriptions(value.descriptions));
+  if (!isInEffect(value)) return false;
+  // Read as the object it is, for the fields `InEffect` does not name.
+  const fields: Record<string, unknown> = value;
+  return isStrings(fields.plugins)
+    && envProblem(fields.env) === null && settingsProblem(fields.settings) === null && isStrings(fields.paths)
+    && (fields.descriptions === undefined || isDescriptions(fields.descriptions));
 }
 
 /** One package a profile names, as the value of its `packages` holds it. */
@@ -615,7 +618,7 @@ function evaluated(file: string, info: Info, cache: string | null, what: string,
   // manifest, the reader and evaluate-packages.nix shape.
   const key = sha256(JSON.stringify({
     file, content: sha256(readFileSync(file)),
-    evaluator: sha256(readFileSync(READER) + readFileSync(EVALUATE_PACKAGES)),
+    evaluator: sha256(readFileSync(READER, 'utf8') + readFileSync(EVALUATE_PACKAGES, 'utf8')),
     nixpkgs: info.nixpkgs, system: info.system,
   }));
   return cached(cache, key, again, isEvaluated, () => profileValue(file, info, cache, what));
@@ -694,6 +697,7 @@ function builtProfile(directory: string): Built | null {
   if (!isObject(value)) throw new LaunchError(`${at} must hold an object`);
   const name = value.name;
   const reader = value.reader;
+  const description = value.description;
   if (!isName(name)) throw new LaunchError(`${at}: \`name\` must be one word without /`);
   if (!isString(reader) || reader === '') throw new LaunchError(`${at}: \`reader\` must be a nonempty string`);
   validate(at, value);
@@ -717,7 +721,7 @@ function builtProfile(directory: string): Built | null {
   });
   return {
     dir: directory, name, reader, plugins,
-    description: isString(value.description) ? value.description : '',
+    description: isString(description) ? description : '',
     env: value.env, settings: value.settings,
   };
 }

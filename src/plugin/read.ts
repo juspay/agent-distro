@@ -14,7 +14,7 @@ import { BlockList, isIPv4, isIPv6 } from 'node:net';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { log } from '../log.ts';
-import { decodeUtf8, isDirectory, isFile, lexists, realpath } from '../util.ts';
+import { argument, decodeUtf8, isDirectory, isFile, lexists, realpath } from '../util.ts';
 
 export type Author = { name?: string; email?: string; url?: string };
 
@@ -100,6 +100,13 @@ const isObject = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const has = (object: object, key: string) => Object.hasOwn(object, key);
 
+/** The Agent Plugins version `schema` names; Fatal for one this reader does not support. */
+function pluginVersion(schema: Json | undefined): string {
+  const version = typeof schema === 'string' && has(PLUGIN_SCHEMAS, schema) ? PLUGIN_SCHEMAS[schema] : undefined;
+  if (version === undefined) throw new Fatal(`\`$schema\` ${JSON.stringify(schema)} is not a supported Agent Plugins version`);
+  return version;
+}
+
 function within(path: string, root: string): boolean {
   return path === root || path.startsWith(root + '/');
 }
@@ -129,10 +136,7 @@ export function readManifest(root: string, report: Report): Manifest {
   if (!isObject(manifest)) throw new Fatal('plugin.json must contain a JSON object');
 
   if (!has(manifest, '$schema')) throw new Fatal('`$schema` is missing');
-  const schema = manifest.$schema;
-  if (typeof schema !== 'string' || !has(PLUGIN_SCHEMAS, schema)) {
-    throw new Fatal(`\`$schema\` ${JSON.stringify(schema)} is not a supported Agent Plugins version`);
-  }
+  pluginVersion(manifest.$schema);
   if (!has(manifest, 'name')) throw new Fatal('`name` is missing');
   const name = manifest.name;
   if (typeof name !== 'string' || name.length < 1 || [...name].length > 64 || !NAME.test(name)) {
@@ -384,10 +388,11 @@ function readMcp(root: string, version: string, report: Report): Record<string, 
       if (name === '__proto__') throw new Invalid(UNREPRESENTABLE);
       if (!isObject(server)) throw new Invalid('it is not an object');
       const kind = server.type;
-      if (typeof kind !== 'string' || !has(SERVER_FIELDS, kind)) {
+      const fields = typeof kind === 'string' && has(SERVER_FIELDS, kind) ? SERVER_FIELDS[kind] : undefined;
+      if (typeof kind !== 'string' || fields === undefined) {
         throw new Invalid(`unknown \`type\` ${JSON.stringify(kind ?? null)}`);
       }
-      const extra = sorted(Object.keys(server).filter((key) => !SERVER_FIELDS[kind].has(key)));
+      const extra = sorted(Object.keys(server).filter((key) => !fields.has(key)));
       if (extra.length) throw new Invalid(`unknown fields for type ${kind}: ${JSON.stringify(extra)}`);
       servers[name] = kind === 'stdio' ? readStdio(server, root) : readRemote(server, kind as RemoteServer['type']);
     } catch (error) {
@@ -411,7 +416,7 @@ export function readPlugin(plugin: string, report: Report = () => {}): Descripti
   const root = realpath(plugin);
   if (!isDirectory(root)) throw new Fatal('the plugin is not a directory');
   const manifest = readManifest(root, note);
-  const version = PLUGIN_SCHEMAS[manifest.$schema];
+  const version = pluginVersion(manifest.$schema);
   return {
     root, version, manifest, skills: readSkills(root, note), mcpServers: readMcp(root, version, note), reports,
   };
@@ -437,7 +442,7 @@ export function isDescription(value: unknown): value is Description {
 }
 
 if (import.meta.main) {
-  const plugin = process.argv[2];
+  const plugin = argument(process.argv, 2, 'PLUGIN_DIR');
   try {
     const description = readPlugin(plugin, (message) => log.plugin.warn(`${plugin}: ${message}`));
     process.stdout.write(JSON.stringify(description, null, 2) + '\n');

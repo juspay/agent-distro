@@ -18,6 +18,7 @@ import { LaunchError, readCached, writeAddressed, type Adapter, type Report } fr
 import type { ModelSource } from '../models.ts';
 import type { Description } from '../plugin/read.ts';
 import { copySkills, launchable, writeLauncher } from '../plugin/resources.ts';
+import { argument } from '../util.ts';
 
 type Args = { plugin: string };
 type Server = { type: 'remote'; url: string; headers: Record<string, string> } | { type: 'local'; command: string[] };
@@ -124,4 +125,7 @@ export const adapter: Adapter<LaunchArgs, Inputs> = {
   },
 };
 
-if (import.meta.main) main(process.argv[2], process.argv[3]);
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  main(argument(args, 0, 'OUT'), argument(args, 1, 'ARGS_JSON'));
+}

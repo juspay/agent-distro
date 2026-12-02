@@ -960,7 +960,7 @@ python3 .github/scripts/test-update-flake.py
 The TypeScript's own checks need no VM or KVM, and `nix flake check` at the root does not run them. Build them from the test flake:
 
 ```sh
-cd test && nix build --no-link .#checks.x86_64-linux.{reader,launch-plugins,opencode-standalone,claude-arguments,agy-launch,profile-resolve,mk-profile,nixpkgs-reference,omp-adapter,pi-adapter,opencode-adapter,agy-adapter,claude-adapter,update-schedule,omp-auth-broker,list-json,picker-layout,picker-auth}
+cd test && nix build --no-link .#checks.x86_64-linux.{typecheck,reader,launch-plugins,opencode-standalone,claude-arguments,agy-launch,profile-resolve,mk-profile,nixpkgs-reference,omp-adapter,pi-adapter,opencode-adapter,agy-adapter,claude-adapter,update-schedule,omp-auth-broker,list-json,picker-layout,picker-auth}
 ```
 
 | Check | Covers |
@@ -980,6 +980,7 @@ cd test && nix build --no-link .#checks.x86_64-linux.{reader,launch-plugins,open
 | `models` | `--models`: `unlisted` for the harnesses without a list command, each list command's output read, a failed one failing the command, and the answer's type; `--launch`: every harness's adapter word, answered where a launch could not start |
 | `picker-layout` | the chooser's cell widths, truncation and box at common terminal sizes |
 | `picker-auth` | the auth probes over fixture homes and stores |
+| `typecheck` | `src/` against `tsconfig.json`: `tsc` with `strict` and `noUncheckedIndexedAccess`, as strict as a project compiling these sources may be |
 
 ### CI
 

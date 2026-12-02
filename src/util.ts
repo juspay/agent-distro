@@ -108,10 +108,19 @@ export function processIdentity(pid: number): string | null {
   try {
     // Linux: the 22nd field of /proc/<pid>/stat, counted after the command's `)`.
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
   } catch {
     const ps = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
     return ps.status === 0 ? ps.stdout.trim() : null;
   }
 }
 
+/**
+ * Positional argument `index` of a program's arguments, which its usage line
+ * calls `name`; a missing one is an error that names it.
+ */
+export function argument(argv: readonly string[], index: number, name: string): string {
+  const value = argv[index];
+  if (value === undefined) throw new Error(`missing argument ${name}`);
+  return value;
+}

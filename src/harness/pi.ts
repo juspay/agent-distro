@@ -23,7 +23,7 @@ import { LaunchError, readCached, writeAddressed, VARIABLE, type Adapter, type R
 import type { ModelSource } from '../models.ts';
 import type { Description } from '../plugin/read.ts';
 import { copySkills, launchable, writeLauncher } from '../plugin/resources.ts';
-import { isSystemError, realpath, writeTemporary } from '../util.ts';
+import { argument, isSystemError, realpath, writeTemporary } from '../util.ts';
 
 type Servers = Record<string, Record<string, unknown>>;
 /**
@@ -108,20 +108,24 @@ function readRecord(path: string): LaunchRecord {
 }
 
 type Changes = { writes: Map<string, JsonObject>; remove: string | null };
+/** Pi's own files a merge edits: `<name>.json` in its agent directory. */
+type PiFile = 'mcp' | 'settings';
 
 /** The files to write or remove; none of them touched yet. */
 function prepare(directory: string, fragment: Fragment): Changes {
-  const names = ['mcp', 'settings'];
-  const paths = Object.fromEntries(names.map((name) => [name, realpath(join(directory, `${name}.json`))]));
+  const names: PiFile[] = ['mcp', 'settings'];
+  const paths: Record<PiFile, string> = {
+    mcp: realpath(join(directory, 'mcp.json')), settings: realpath(join(directory, 'settings.json')),
+  };
   // Validate every input before any write, including files another merge owns.
-  const original = Object.fromEntries(names.map((name) => [name, readObject(paths[name])]));
+  const original: Record<PiFile, JsonObject> = { mcp: readObject(paths.mcp), settings: readObject(paths.settings) };
   // Resolved only when it is there: `realpath` on a path that does not exist
   // yet is what `--check` would fail on, and a home Pi cannot write must skip
   // the merge rather than fail the launch.
   const at = join(directory, RECORD);
   const recordPath = existsSync(at) ? realpath(at) : at;
   const previous = readRecord(recordPath);
-  const data: Record<string, JsonObject> = structuredClone(original);
+  const data = structuredClone(original);
   const servers = Object.hasOwn(data.mcp, 'mcpServers') ? data.mcp.mcpServers : {};
   if (!isObject(servers)) throw new Invalid('mcpServers must be a JSON object');
   // Take back what the last launch added and what it displaced, unless the
@@ -147,7 +151,7 @@ function prepare(directory: string, fragment: Fragment): Changes {
   // Absent by default; a user's explicit value, including `false`, survives.
   if (!Object.hasOwn(data.settings, 'hideThinkingBlock')) data.settings.hideThinkingBlock = true;
   const writes = new Map(names.filter((name) => !isDeepStrictEqual(data[name], original[name]))
-    .map((name) => [paths[name], data[name]]));
+    .map((name): [string, JsonObject] => [paths[name], data[name]]));
   const launch = fragment.launch;
   // The record takes back everything this launch put in Pi's files, so the next
   // merge can rebuild them from its own fragment without doubling anything; it
@@ -264,16 +268,19 @@ export const adapter: Adapter<LaunchArgs, Inputs> = {
 function run(argv: string[]): number {
   const [command, ...rest] = argv;
   if (command === 'write-config') {
-    writeConfig(rest[0]);
+    writeConfig(argument(rest, 0, 'OUT'));
     return 0;
   }
   if (command !== 'merge-state') throw new Error(`unknown command: ${command}`);
+  const mode = argument(rest, 0, '--check|--merge');
+  const directory = argument(rest, 1, 'AGENT_DIR');
+  const fragment = argument(rest, 2, 'FRAGMENT_JSON');
   try {
-    mergeState(rest[0], rest[1], rest[2], rest[3]);
+    mergeState(mode, directory, fragment);
   } catch (error) {
     if (isSystemError(error)) {
       log.pi.warn(`cannot merge user configuration: ${error.message}`);
-      return rest[0] === '--check' ? 2 : 0;
+      return mode === '--check' ? 2 : 0;
     }
     log.pi.error(`invalid configuration; no files changed: ${(error as Error).message}`);
     return 1;
