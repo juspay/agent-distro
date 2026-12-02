@@ -21,8 +21,11 @@ writeShellApplication {
     # and prints one statement naming the caller's arguments by position, so
     # none of them is quoted again: with no `--settings` of the caller's it
     # leads with ours, as before; with one it adds what still stands to that
-    # one, wherever it is, and never sends a second.
-    eval "$(${runtime.script "harness/claude.ts"} settings "$@")"
+    # one, wherever it is, and never sends a second. Captured before the eval,
+    # so a module that fails stops the launch rather than handing an empty
+    # text to `eval` (as lib/runtime.nix does).
+    settings=$(${runtime.script "harness/claude.ts"} settings "$@")
+    eval "$settings"
     exec ${lib.getExe claude} "$@"
   '';
 }

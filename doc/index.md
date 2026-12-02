@@ -279,16 +279,22 @@ A plugin named by a flake reference rather than a directory goes on `AI_PROFILE`
 
 ### Settings at launch
 
-A Claude Code launch settles two things the harness would otherwise do: it writes no `Co-Authored-By:` trailer into the commits and pull request descriptions it writes, and it shows no guessed next prompt in the input box. A settings file of yours decides a row by naming one of its keys. Claude Code obeys only the last `--settings` it is given, so the launcher never puts one beside yours: it adds what still stands to the one you passed.
+Claude Code started this way has two things switched off: it writes no
+`Co-Authored-By:` trailer into the commits and pull request descriptions it
+writes, and it shows no guessed next prompt in the input box. A settings file
+of yours decides one of the two by naming one of its keys. Claude Code obeys
+only the last `--settings` it is given, so the launcher never puts one beside
+yours: it adds what still stands to the one you passed.
 
 ```sh
 claude --settings mine.json
 ```
 
-- **Your `--settings` is kept, and filled.** The last `--settings <value>` or `--settings=<value>` before a `--` is read — inline JSON, or a file found from the launch directory — and the rows your settings files and your own keys leave open are added to that one value. Your keys always win, and your other arguments reach Claude Code untouched.
+- **Your `--settings` is kept, and filled.** The last `--settings <value>` or `--settings=<value>` before a `--` is read — inline JSON, or a file found from the launch directory — and what your settings files and your own keys leave open is added. Your keys always win, and your other arguments reach Claude Code untouched.
+- **A file stays a file.** It is read once, at launch, and the copy with what still stands is kept by content under `${XDG_CACHE_HOME:-~/.cache}/agent-distro/claude/settings`, readable only by its owner; its path takes the file's place, so a secret the file holds never reaches the command line. A launch with no cache to keep the copy passes your arguments untouched and says so.
 - **A value Claude Code cannot read** — bad JSON, an array, a missing file, no value — is passed through untouched, and nothing is added; Claude Code refuses it in its own words.
 - **Programs that start the launcher pass only their own settings.** The launcher adds this session's defaults to them. A second copy of the defaults is not needed, and it would override the person's own settings.
-- **To drop a default**, name its key in your own settings: `attribution` (or the deprecated `includeCoAuthoredBy`), or `promptSuggestionEnabled` with `true` to have the guesses back.[^settings-table]
+- **To drop a default**, name its key in your own settings: `attribution` with `{}` (or the deprecated `includeCoAuthoredBy` with `true`) brings Claude Code's own trailer back, and `promptSuggestionEnabled` with `true` brings the guesses back.[^settings-table]
 
 [^settings-table]: The table is `SESSION_DEFAULTS` in [src/harness/claude.ts](https://github.com/juspay/agent-distro/blob/main/src/harness/claude.ts); the harness README explains each row.
 

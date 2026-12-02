@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -15,6 +15,7 @@ import { test } from 'node:test';
 // The module under test is named by argv, as every check-adapter.ts is.
 const src = process.argv[2]!;
 const { launchStatement, settingsArguments } = await import(join(src, 'harness/claude.ts'));
+const { shellQuote } = await import(join(src, 'plugin/launcher.ts'));
 
 /** Two defaults, so what one of them answers cannot stand for the other. */
 const TABLE = [
@@ -111,7 +112,7 @@ test('the launcher prints the statement it evaluates, for the arguments it was g
   assert.equal(words(), `set -- --settings '${JSON.stringify({ ...ATTRIBUTION, ...SUGGESTIONS })}' ${PLUGINS} "$@"\n`);
   // A caller's flag is composed in place, from the arguments the launch passed.
   assert.equal(words('--settings', '{"promptSuggestionEnabled":true}'),
-    `set -- ${PLUGINS} --settings '${JSON.stringify({ promptSuggestionEnabled: true, ...ATTRIBUTION })}'\n`);
+    `set -- ${PLUGINS} --settings '${JSON.stringify({ ...ATTRIBUTION, promptSuggestionEnabled: true })}'\n`);
   // Every row decided is the caller's arguments untouched and nothing added.
   writeFileSync(join(cwd, '.claude/settings.json'), '{"includeCoAuthoredBy":false,"promptSuggestionEnabled":true}');
   assert.equal(words(), `${untouched}\n`);
@@ -124,7 +125,7 @@ test('the launcher prints the statement it evaluates, for the arguments it was g
 test('a caller\'s --settings keeps its place, gains what still stands, and wins its keys', () => {
   const ALPHA = { alpha: { on: true } };
   const BETA = { beta: 1 };
-  const merged = (caller: object, rest: object) => ({ ...caller, ...rest });
+  const merged = (caller: object, rest: object) => ({ ...rest, ...caller });
   const pair = (caller: object, rest: object) => `set -- ${PLUGINS} --settings '${JSON.stringify(merged(caller, rest))}'`;
   const joined = (caller: object, rest: object) => `set -- ${PLUGINS} '--settings=${JSON.stringify(merged(caller, rest))}'`;
   /** A fresh home and launch directory, with `settings` as the user's file. */
@@ -143,16 +144,6 @@ test('a caller\'s --settings keeps its place, gains what still stands, and wins 
   assert.equal(launch(['--settings', '{"beta":0}']).statement, pair({ beta: 0 }, ALPHA));
   // Every row decided by the caller is the arguments untouched, not reserialized.
   assert.equal(launch(['--settings', '{"alpha":1,"beta":2}']).statement, untouched);
-  // A file, absolute and relative to the launch directory, read at launch.
-  const absolute = join(temporary(), 'mine.json');
-  writeFileSync(absolute, '{"alpha":"from-file"}');
-  assert.equal(launch(['--settings', absolute]).statement, pair({ alpha: 'from-file' }, BETA));
-  const relative = places();
-  writeFileSync(join(relative.cwd, 'mine.json'), '{"alpha":"from-file"}');
-  assert.equal(launchStatement(['--settings', 'mine.json'], { HOME: relative.home }, relative.cwd, TABLE),
-    pair({ alpha: 'from-file' }, BETA));
-  assert.equal(launchStatement(['--settings=mine.json'], { HOME: relative.home }, relative.cwd, TABLE),
-    joined({ alpha: 'from-file' }, BETA));
   // The value keeps its place, and the caller's other arguments keep theirs.
   assert.equal(launch(['a', 'b', '--settings', '{"gamma":1}', 'c', 'd']).statement,
     `set -- ${PLUGINS} "\${@:1:2}" --settings '${JSON.stringify(merged({ gamma: 1 }, { ...ALPHA, ...BETA }))}' "\${@:5:2}"`);
@@ -180,4 +171,45 @@ test('a caller\'s --settings keeps its place, gains what still stands, and wins 
   assert.equal(launch(['--settings', '{"gamma":1}'], '{"alpha":1,"beta":2}').statement, untouched);
   // A person's file and a caller's flag each decide their own keys.
   assert.equal(launch(['--settings', '{"gamma":1}'], '{"alpha":"theirs"}').statement, pair({ gamma: 1 }, BETA));
+});
+
+test('a caller\'s settings file stays a file, copied under the cache', () => {
+  const { home, cwd } = places();
+  const cache = temporary();
+  const env = { HOME: home, XDG_CACHE_HOME: cache };
+  const mine = join(temporary(), 'mine.json');
+  writeFileSync(mine, '{"gamma":"from-file"}');
+  const statement = launchStatement(['--settings', mine], env, cwd, TABLE);
+  const prefix = `set -- ${PLUGINS} --settings `;
+  assert.ok(statement.startsWith(prefix), statement);
+  const path = statement.slice(prefix.length);
+  assert.ok(!path.includes("'"), statement);
+  // The copy is the launcher's own, under the cache, readable only by its owner.
+  assert.ok(path.startsWith(join(cache, 'agent-distro', 'claude', 'settings') + '/'), path);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')),
+    { alpha: { on: true }, beta: 1, gamma: 'from-file' });
+  // The same content gives the same file, and the file is read once, at launch.
+  assert.equal(launchStatement(['--settings', mine], env, cwd, TABLE), statement);
+  writeFileSync(join(cwd, 'mine.json'), '{"gamma":"from-file"}');
+  assert.equal(launchStatement(['--settings', 'mine.json'], env, cwd, TABLE), statement);
+  // The one-word spelling keeps its spelling, with the copy's path.
+  assert.equal(launchStatement([`--settings=${mine}`], env, cwd, TABLE),
+    `set -- ${PLUGINS} ${shellQuote(`--settings=${path}`)}`);
+  // No cache to keep the copy: the caller's arguments, untouched.
+  assert.equal(launchStatement(['--settings', mine], {}, cwd, TABLE), untouched);
+});
+
+test('a caller\'s key wins even when a default names the same key', () => {
+  const { home, cwd } = places();
+  const table = [{ name: 'overlap', settings: { x: 'launcher' }, decidedBy: ['y'] }];
+  assert.equal(launchStatement(['--settings', '{"x":"caller"}'], { HOME: home }, cwd, table),
+    `set -- ${PLUGINS} --settings '{"x":"caller"}'`);
+});
+
+test('a flag\'s value is never read as another flag', () => {
+  const { home, cwd } = places();
+  // The second word is the first flag's value, not a flag of its own.
+  assert.equal(launchStatement(['--settings', '--settings={"a":1}', 'tail'], { HOME: home }, cwd, TABLE),
+    untouched);
 });

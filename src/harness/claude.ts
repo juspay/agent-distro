@@ -24,6 +24,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { log } from '../log.ts';
+import { cacheRootIfAny, writeAddressed } from '../plugin/launch.ts';
 import type { Adapter, Report } from '../plugin/launch.ts';
 import type { ModelSource } from '../models.ts';
 import { launcher, shellQuote } from '../plugin/launcher.ts';
@@ -162,7 +163,7 @@ function standingDefaults(
   const owners = decidedKeys(env, cwd);
   const settings: Record<string, unknown> = {};
   for (const { name, settings: fragment, decidedBy } of defaults) {
-    const decided = decidedBy.map((key) => (key in caller ? 'the caller' : owners.get(key)))
+    const decided = decidedBy.map((key) => (Object.hasOwn(caller, key) ? 'the caller' : owners.get(key)))
       .find((by) => by !== undefined);
     if (decided) {
       log.claude.debug(`${name} is ${decided}'s to decide`);
@@ -204,8 +205,14 @@ function callerSettings(args: string[]): CallerSettings | undefined {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === '--') break;
-    if (arg === '--settings') found = { index, value: args[index + 1], joined: false };
-    else if (arg.startsWith('--settings=')) found = { index, value: arg.slice('--settings='.length), joined: true };
+    if (arg === '--settings') {
+      found = { index, value: args[index + 1], joined: false };
+      // Its value is the next word, whatever it looks like: a `--settings`
+      // there is the value of this one, not another flag.
+      index++;
+    } else if (arg.startsWith('--settings=')) {
+      found = { index, value: arg.slice('--settings='.length), joined: true };
+    }
   }
   return found;
 }
@@ -224,18 +231,22 @@ function parseSettings(text: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A caller's readable settings, and whether they came from a file. */
+type CallerValue = { settings: Record<string, unknown>; file: boolean };
+
 /**
  * The settings object a caller's `--settings` value names: inline JSON, or a
  * file holding one found from the launch directory. What Claude Code refuses —
  * bad JSON, an array, a missing file, no value — is not readable here either,
  * and is passed through untouched for Claude Code to refuse in its own words.
  */
-function callerObject(value: string | undefined, cwd: string | undefined): Record<string, unknown> | undefined {
+function callerValue(value: string | undefined, cwd: string | undefined): CallerValue | undefined {
   if (value === undefined) return undefined;
   const inline = parseSettings(value);
-  if (inline) return inline;
+  if (inline) return { settings: inline, file: false };
   try {
-    return parseSettings(decodeUtf8(readFileSync(resolve(cwd ?? '.', value))));
+    const fromFile = parseSettings(decodeUtf8(readFileSync(resolve(cwd ?? '.', value))));
+    return fromFile ? { settings: fromFile, file: true } : undefined;
   } catch {
     return undefined;
   }
@@ -273,15 +284,34 @@ export function launchStatement(
     const words = settingsArguments(env, cwd, defaults);
     return words.length ? `set -- ${words.join(' ')} ${PLUGIN_WORDS} "$@"` : untouched;
   }
-  const caller = callerObject(flag.value, cwd);
+  const caller = callerValue(flag.value, cwd);
   if (!caller) return untouched;
-  const standing = standingDefaults(env, cwd, defaults, caller);
+  const standing = standingDefaults(env, cwd, defaults, caller.settings);
   if (!Object.keys(standing).length) return untouched;
+  // The caller's keys always win, whatever a row's `decidedBy` names.
+  const merged = { ...standing, ...caller.settings };
+  let value: string;
+  if (caller.file) {
+    // A file stays a file: the composed settings are kept by content under the
+    // cache, so a secret the file holds never reaches the command line and a
+    // file too large for one argument still starts. A launch with nowhere to
+    // keep it passes the caller's arguments untouched and says so, as a launch
+    // does for plugins it cannot translate.
+    const cache = cacheRootIfAny(env);
+    if (cache === null) {
+      log.claude.warn('no cache for the composed settings: XDG_CACHE_HOME and HOME are unset; '
+        + "passing the launch's --settings as given, without this session's defaults");
+      return untouched;
+    }
+    value = writeAddressed(join(cache, 'claude', 'settings'), merged);
+  } else {
+    // Inline JSON was on the command line before the launcher saw it.
+    value = JSON.stringify(merged);
+  }
   // The caller's value stays where it was, in the spelling it used.
-  const merged = JSON.stringify({ ...caller, ...standing });
   const replaced = flag.joined
-    ? shellQuote(`--settings=${merged}`)
-    : `--settings ${shellQuote(merged)}`;
+    ? shellQuote(`--settings=${value}`)
+    : `--settings ${shellQuote(value)}`;
   return [
     'set --',
     PLUGIN_WORDS,
