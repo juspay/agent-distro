@@ -185,6 +185,7 @@
               # What a launch settles when the user has decided none of it: the
               # shipped table (src/harness/claude.ts `SESSION_DEFAULTS`).
               defaults='{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false}'
+              composed='{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false,"autoCompactEnabled":true}'
 
               # Arguments no quoting rule may touch: a space, both kinds of
               # quote, `$`, a backslash, a newline, a glob and an empty string.
@@ -199,15 +200,12 @@
                 mapfile -d "" got < "$TMPDIR/actual"
                 for i in "''${!expect[@]}"; do
                   case "''${expect[i]}" in
-                    NEW_SETTINGS)
+                    PRODUCED)
                       expect[i]="''${got[i]-}"
                       replaced="''${expect[i]}" ;;
-                    --settings=NEW_SETTINGS)
+                    --settings=PRODUCED)
                       expect[i]="''${got[i]-}"
                       replaced="''${expect[i]#--settings=}" ;;
-                    NEW_PLUGIN)
-                      expect[i]="''${got[i]-}"
-                      replaced="''${expect[i]}" ;;
                   esac
                 done
                 printf '%s\0' "''${expect[@]}" > "$TMPDIR/expected"
@@ -228,7 +226,7 @@
               # A readable settings of the caller's, in each spelling: one value
               # is composed, and every other argument is untouched.
               call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' "''${args[@]}" )
-              expect=( "''${args[@]}" --settings '{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false,"autoCompactEnabled":true}' "''${args[@]}" )
+              expect=( "''${args[@]}" --settings "$composed" "''${args[@]}" )
               check "inline JSON, two words"
 
               call=( "''${args[@]}" '--settings={"autoCompactEnabled":true}' )
@@ -239,7 +237,7 @@
               # own, under the cache, and its path takes the value's place.
               printf '%s' '{"autoCompactEnabled":true}' > "$TMPDIR/mine.json"
               call=( "''${args[@]}" --settings "$TMPDIR/mine.json" )
-              expect=( "''${args[@]}" --settings NEW_SETTINGS )
+              expect=( "''${args[@]}" --settings PRODUCED )
               check "a file"
               [ "$replaced" != "$TMPDIR/mine.json" ] || {
                 echo "claude-arguments: the caller's own file was passed" >&2; exit 1; }
@@ -260,7 +258,7 @@
               [ "$replaced" = "$settings_file" ] || {
                 echo "claude-arguments: the same settings gave two files" >&2; exit 1; }
               call=( "''${args[@]}" "--settings=$TMPDIR/mine.json" )
-              expect=( "''${args[@]}" --settings=NEW_SETTINGS )
+              expect=( "''${args[@]}" --settings=PRODUCED )
               check "a file, one word"
               [ "$replaced" = "$settings_file" ] || {
                 echo "claude-arguments: the same settings gave two files" >&2; exit 1; }
@@ -270,7 +268,7 @@
               secret='sk-made-up-for-this-test'
               printf '{"env":{"ANTHROPIC_AUTH_TOKEN":"%s"},"autoCompactEnabled":true}' "$secret" > "$TMPDIR/provider.json"
               call=( "''${args[@]}" --settings "$TMPDIR/provider.json" )
-              expect=( "''${args[@]}" --settings NEW_SETTINGS )
+              expect=( "''${args[@]}" --settings PRODUCED )
               check "a file holding a secret"
               grep -F "$secret" "$replaced" > /dev/null
               for arg in "''${got[@]}"; do
@@ -313,7 +311,7 @@
               printf '%s\n' '---' 'name: hello' 'description: hello' '---' > "$TMPDIR/plugin/skills/hello/SKILL.md"
               export AGENT_DISTRO_PLUGINS="$TMPDIR/plugin"
               call=( "''${args[@]}" )
-              expect=( --settings "$defaults" --plugin-dir NEW_PLUGIN "''${args[@]}" )
+              expect=( --settings "$defaults" --plugin-dir PRODUCED "''${args[@]}" )
               check "a plugin's words, no caller flag"
               plugin=$replaced
               [ -d "$plugin" ] || {
@@ -323,7 +321,7 @@
                 *) echo "claude-arguments: the plugin word is not under the cache: $plugin" >&2; exit 1 ;;
               esac
               call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' )
-              expect=( --plugin-dir "$plugin" "''${args[@]}" --settings '{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false,"autoCompactEnabled":true}' )
+              expect=( --plugin-dir "$plugin" "''${args[@]}" --settings "$composed" )
               check "a plugin's words, with a caller's settings"
 
               touch "$out"
