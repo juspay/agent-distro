@@ -29,11 +29,24 @@ src/harness/claude.ts, a row per setting:
   removes the key from your settings instead of writing `true`.
 
 A row stands down, on its own, when a settings file of the user's names any of
-its keys — their own file, or the launch directory's project or local one.
-Every row decided means no flag at all. Claude Code keeps only the last
-`--settings` it is given, so a `--settings` of the user's own, which comes
-after the launcher's, replaces it whole: that launch is the upstream one,
-defaults and all, unless those settings say otherwise.
+its keys — their own file, or the launch directory's project or local one — or
+when the launch's own `--settings` names one of them. Every row decided means
+the launcher adds nothing.
+
+Claude Code keeps only the last `--settings` it is given, so the launcher never
+sends a second one. A launch that was given its own — `--settings <value>` or
+`--settings=<value>`, the last one before a `--` — keeps it where it is. Inline
+JSON has this session's standing settings added under the keys it did not name,
+and is passed again whole. A file stays a file: it is read once, at launch, and
+the standing settings are added to a copy kept by content under
+`${XDG_CACHE_HOME:-~/.cache}/agent-distro/claude/settings`, readable only by
+its owner; that path takes the file's place, so a secret the file holds never
+reaches the command line. A launch with no cache to keep the copy passes the
+caller's arguments untouched and says so. The caller's keys always win, so
+naming `attribution` or `includeCoAuthoredBy` there decides the whole
+attribution row, exactly as a settings file does. A value Claude Code cannot
+read — bad JSON, an array, a missing file, no value — is passed through
+untouched and nothing is added: Claude Code refuses it in its own words.
 
 The npins branch pin tracks `sadjow/claude-code-nix`. Its standalone binary
 packaging recipe is called with the distribution's shared nixpkgs, which allows

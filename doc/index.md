@@ -277,6 +277,27 @@ A plugin named by a flake reference rather than a directory goes on `AI_PROFILE`
 [^no-pile-up]: So old versions of an edited checkout and translations for an older agent-distro do not pile up.
 [^undo]: Claude Code and OMP take them as arguments, OpenCode in its session config, and Codex through `-c` overrides; Codex keeps an inert copy in its plugin cache, removed once unused for 14 days. Pi only reads its own files, so it records what a launch added and its next launch, whenever that is, takes it back.
 
+### Settings at launch
+
+Claude Code started this way has two things switched off: it writes no
+`Co-Authored-By:` trailer into the commits and pull request descriptions it
+writes, and it shows no guessed next prompt in the input box. A settings file
+of yours decides one of the two by naming one of its keys. Claude Code obeys
+only the last `--settings` it is given, so the launcher never puts one beside
+yours: it adds what still stands to the one you passed.
+
+```sh
+claude --settings mine.json
+```
+
+- **Your `--settings` is kept, and filled.** The last `--settings <value>` or `--settings=<value>` before a `--` is read — inline JSON, or a file found from the launch directory — and what your settings files and your own keys leave open is added. Your keys always win, and your other arguments reach Claude Code untouched.
+- **A file stays a file.** It is read once, at launch, and the copy with what still stands is kept by content under `${XDG_CACHE_HOME:-~/.cache}/agent-distro/claude/settings`, readable only by its owner; its path takes the file's place, so a secret the file holds never reaches the command line. A launch with no cache to keep the copy passes your arguments untouched and says so.
+- **A value Claude Code cannot read** — bad JSON, an array, a missing file, no value — is passed through untouched, and nothing is added; Claude Code refuses it in its own words.
+- **Programs that start the launcher pass only their own settings.** The launcher adds this session's defaults to them. A second copy of the defaults is not needed, and it would override the person's own settings.
+- **To drop a default**, name its key in your own settings: `attribution` with `{}` (or the deprecated `includeCoAuthoredBy` with `true`) brings Claude Code's own trailer back, and `promptSuggestionEnabled` with `true` brings the guesses back.[^settings-table]
+
+[^settings-table]: The table is `SESSION_DEFAULTS` in [src/harness/claude.ts](https://github.com/juspay/agent-distro/blob/main/src/harness/claude.ts); the harness README explains each row.
+
 ## Install and keep updated {#install}
 
 The Home Manager module puts every harness on your `PATH` and keeps them on the latest build: it checks four times a day,[^update-hours] installs only what the binary cache already holds, and never compiles.
@@ -939,7 +960,7 @@ python3 .github/scripts/test-update-flake.py
 The TypeScript's own checks need no VM or KVM, and `nix flake check` at the root does not run them. Build them from the test flake:
 
 ```sh
-cd test && nix build --no-link .#checks.x86_64-linux.{reader,launch-plugins,opencode-standalone,agy-launch,profile-resolve,mk-profile,nixpkgs-reference,omp-adapter,pi-adapter,opencode-adapter,agy-adapter,update-schedule,omp-auth-broker,list-json,picker-layout,picker-auth}
+cd test && nix build --no-link .#checks.x86_64-linux.{reader,launch-plugins,opencode-standalone,claude-arguments,agy-launch,profile-resolve,mk-profile,nixpkgs-reference,omp-adapter,pi-adapter,opencode-adapter,agy-adapter,claude-adapter,update-schedule,omp-auth-broker,list-json,picker-layout,picker-auth}
 ```
 
 | Check | Covers |
@@ -950,6 +971,7 @@ cd test && nix build --no-link .#checks.x86_64-linux.{reader,launch-plugins,open
 | `mk-profile` | `agent-distro.lib.mkProfile`'s output: its metadata, its plugins' descriptions and roots, and `bin/` |
 | `nixpkgs-reference` | the package names nixpkgs by reference and does not hold its source |
 | `opencode-standalone` | an interactive OpenCode launch reaches the harness with `--standalone`, so one launch's config is not served to the next |
+| `claude-arguments` | the Claude launcher hands Claude Code every argument byte for byte, whether or not the launch passes a `--settings` of its own |
 | `agy-launch` | the Antigravity CLI launcher, against a stand-in `agy` in a throwaway home: a launch places its plugins, the next takes them back, a `models` run changes nothing, and a launch waits for another's lock |
 | `<harness>-adapter` | a harness's `tests/check-adapter.ts` |
 | `update-schedule` | the updater's schedule, cache policy and index (its URL, and which systems take one) |

@@ -160,6 +160,172 @@
               same "--standalone $TMPDIR/project" "$TMPDIR/project"
               touch "$out"
             '';
+          # The Claude launcher's arguments, without a VM or the harness: every
+          # argument reaches Claude Code byte for byte, whether or not the
+          # launch passes a `--settings` of its own; a settings file stays a
+          # file, copied under the cache; and a plugin's words arrive as one
+          # argument even when the cache path holds a space and a quote. Built
+          # against a package that prints each argument separated by a NUL,
+          # which no argument can hold.
+          claude-arguments =
+            let
+              argv = pkgs.writeShellScriptBin "claude" ''printf '%s\0' "$@"'' // { version = "0"; };
+              launcher = (agent-distro.lib.mkLaunchers {
+                inherit pkgs;
+                sources = _: _: argv;
+              }).claude;
+            in
+            pkgs.runCommand "claude-arguments-check" { nativeBuildInputs = [ pkgs.bash ]; } ''
+              export HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/ca che'q\"d"
+              unset AI_PROFILE AGENT_DISTRO_PLUGINS
+              mkdir -p "$HOME" "$XDG_CACHE_HOME" "$TMPDIR/project/.claude"
+              cd "$TMPDIR/project"
+              claude=${lib.getExe launcher}
+
+              # What a launch settles when the user has decided none of it: the
+              # shipped table (src/harness/claude.ts `SESSION_DEFAULTS`).
+              defaults='{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false}'
+              composed='{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false,"autoCompactEnabled":true}'
+
+              # Arguments no quoting rule may touch: a space, both kinds of
+              # quote, `$`, a backslash, a newline, a glob and an empty string.
+              args=( 'a b' "single'quote" 'double"quote' '$HOME' 'back\slash' $'new\nline' '*' "" )
+
+              call=()
+              expect=()
+              got=()
+              replaced=
+              check() {
+                "$claude" "''${call[@]}" > "$TMPDIR/actual"
+                mapfile -d "" got < "$TMPDIR/actual"
+                for i in "''${!expect[@]}"; do
+                  case "''${expect[i]}" in
+                    PRODUCED)
+                      expect[i]="''${got[i]-}"
+                      replaced="''${expect[i]}" ;;
+                    --settings=PRODUCED)
+                      expect[i]="''${got[i]-}"
+                      replaced="''${expect[i]#--settings=}" ;;
+                  esac
+                done
+                printf '%s\0' "''${expect[@]}" > "$TMPDIR/expected"
+                if ! cmp -s "$TMPDIR/expected" "$TMPDIR/actual"; then
+                  echo "claude-arguments: $1" >&2
+                  echo "expected:" >&2; od -An -c "$TMPDIR/expected" >&2
+                  echo "actual:" >&2; od -An -c "$TMPDIR/actual" >&2
+                  exit 1
+                fi
+              }
+
+              # No flag of the caller's: the launcher's own settings lead, and
+              # the caller's arguments arrive exactly as given, as before.
+              call=( "''${args[@]}" )
+              expect=( --settings "$defaults" "''${args[@]}" )
+              check "no caller flag"
+
+              # A readable settings of the caller's, in each spelling: one value
+              # is composed, and every other argument is untouched.
+              call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' "''${args[@]}" )
+              expect=( "''${args[@]}" --settings "$composed" "''${args[@]}" )
+              check "inline JSON, two words"
+
+              call=( "''${args[@]}" '--settings={"autoCompactEnabled":true}' )
+              expect=( "''${args[@]}" "--settings=$composed" )
+              check "inline JSON, one word"
+
+              # A settings file stays a file: the composed one is the launcher's
+              # own, under the cache, and its path takes the value's place.
+              printf '%s' '{"autoCompactEnabled":true}' > "$TMPDIR/mine.json"
+              call=( "''${args[@]}" --settings "$TMPDIR/mine.json" )
+              expect=( "''${args[@]}" --settings PRODUCED )
+              check "a file"
+              [ "$replaced" != "$TMPDIR/mine.json" ] || {
+                echo "claude-arguments: the caller's own file was passed" >&2; exit 1; }
+              [ -f "$replaced" ] || {
+                echo "claude-arguments: no composed file: $replaced" >&2; exit 1; }
+              case "$replaced" in
+                "$XDG_CACHE_HOME"/agent-distro/claude/settings/*.json) ;;
+                *) echo "claude-arguments: not under the cache: $replaced" >&2; exit 1 ;;
+              esac
+              [ "$(stat -c %a "$replaced")" = 600 ] || {
+                echo "claude-arguments: the composed file is not readable only by its owner" >&2; exit 1; }
+              grep -F '"attribution"' "$replaced" > /dev/null
+              grep -F '"promptSuggestionEnabled": false' "$replaced" > /dev/null
+              grep -F '"autoCompactEnabled": true' "$replaced" > /dev/null
+              # The same content gives the same file, and the file is read once.
+              settings_file=$replaced
+              check "a file, again"
+              [ "$replaced" = "$settings_file" ] || {
+                echo "claude-arguments: the same settings gave two files" >&2; exit 1; }
+              call=( "''${args[@]}" "--settings=$TMPDIR/mine.json" )
+              expect=( "''${args[@]}" --settings=PRODUCED )
+              check "a file, one word"
+              [ "$replaced" = "$settings_file" ] || {
+                echo "claude-arguments: the same settings gave two files" >&2; exit 1; }
+
+              # A secret in the caller's file stays in the file, never on the
+              # command line.
+              secret='sk-made-up-for-this-test'
+              printf '{"env":{"ANTHROPIC_AUTH_TOKEN":"%s"},"autoCompactEnabled":true}' "$secret" > "$TMPDIR/provider.json"
+              call=( "''${args[@]}" --settings "$TMPDIR/provider.json" )
+              expect=( "''${args[@]}" --settings PRODUCED )
+              check "a file holding a secret"
+              grep -F "$secret" "$replaced" > /dev/null
+              for arg in "''${got[@]}"; do
+                case "$arg" in
+                  *"$secret"*) echo "claude-arguments: the secret is on the command line" >&2; exit 1 ;;
+                esac
+              done
+
+              # A value Claude Code cannot read is left alone, and nothing is
+              # added to it: the caller's arguments arrive exactly as given.
+              call=( "''${args[@]}" --settings '{bad' "''${args[@]}" )
+              expect=( "''${call[@]}" )
+              check "unreadable settings"
+
+              # No place for a cache: the caller's arguments arrive untouched,
+              # and the launch says it cannot keep the composed settings.
+              saved_home=$HOME saved_cache=$XDG_CACHE_HOME
+              unset HOME XDG_CACHE_HOME
+              call=( "''${args[@]}" --settings "$TMPDIR/mine.json" )
+              expect=( "''${call[@]}" )
+              check "no cache"
+              export HOME=$saved_home XDG_CACHE_HOME=$saved_cache
+
+              # Every row decided by the user's settings file: nothing is added,
+              # with or without a settings of the caller's.
+              printf '%s' "$defaults" > .claude/settings.json
+              call=( "''${args[@]}" )
+              expect=( "''${call[@]}" )
+              check "every row decided"
+              call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' )
+              expect=( "''${call[@]}" )
+              check "every row decided, with a caller's settings"
+              rm .claude/settings.json
+
+              # A plugin's words, with a cache directory whose name holds a
+              # space and a quote: one `--plugin-dir` word, with and without a
+              # settings of the caller's.
+              mkdir -p "$TMPDIR/plugin/skills/hello"
+              printf '%s' '{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"hello"}' > "$TMPDIR/plugin/plugin.json"
+              printf '%s\n' '---' 'name: hello' 'description: hello' '---' > "$TMPDIR/plugin/skills/hello/SKILL.md"
+              export AGENT_DISTRO_PLUGINS="$TMPDIR/plugin"
+              call=( "''${args[@]}" )
+              expect=( --settings "$defaults" --plugin-dir PRODUCED "''${args[@]}" )
+              check "a plugin's words, no caller flag"
+              plugin=$replaced
+              [ -d "$plugin" ] || {
+                echo "claude-arguments: the plugin word is not one directory: $plugin" >&2; exit 1; }
+              case "$plugin" in
+                "$XDG_CACHE_HOME"/agent-distro/plugins/*) ;;
+                *) echo "claude-arguments: the plugin word is not under the cache: $plugin" >&2; exit 1 ;;
+              esac
+              call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' )
+              expect=( --plugin-dir "$plugin" "''${args[@]}" --settings "$composed" )
+              check "a plugin's words, with a caller's settings"
+
+              touch "$out"
+            '';
           # The OMP launcher's setup-wizard rule, without a VM or OMP: a
           # non-empty `settings.omp` exports `OMP_SKIP_SETUP`, a profile that
           # says nothing leaves it unset, and the user's own value survives.
