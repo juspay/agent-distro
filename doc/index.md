@@ -352,11 +352,15 @@ https://raw.githubusercontent.com/juspay/agent-distro/ca-index/<rev>/<system>/de
 # {"rev": "0f3c…", "ia": "/nix/store/…-agent-distro"}                                      ← macOS
 https://raw.githubusercontent.com/juspay/agent-distro/ca-index/latest/<system>/default.json
 # {"rev": "0f3c…", "ia": "/nix/store/…-agent-distro", "ca": "/nix/store/…-agent-distro"}
+
+# One per harness launcher, the same shape, under the flake's own name:
+https://raw.githubusercontent.com/juspay/agent-distro/ca-index/<rev>/<system>/<name>.json
+https://raw.githubusercontent.com/juspay/agent-distro/ca-index/latest/<system>/<name>.json
 ```
 
-The publisher names each entry after the flake attribute it built, so the one package — `packages.<system>.default` — is `default.json`.[^old-key]
+The publisher names each entry after the flake attribute it built: the one package — `packages.<system>.default` — is `default.json`,[^old-key] and each harness launcher is `<name>.json` for `agy`, `claude`, `codex`, `omp`, `opencode` and `pi`, each entry the same `{ rev, ia, ca? }` shape. A consumer that wants one agent rather than the picker asks for it by that name and runs `<ca>/bin/<name>`. The updater reads `default.json` alone — it updates the one package.
 
-`<rev>` is the revision CI built, which is what an updater looks its own entry up by; `latest/` names the newest build a system published, with the revision that wrote it so a consumer can tell whether what it has is what this names. Only a push to `main` writes `latest/`, so a pull request's build never moves it, and each system moves only its own file.
+`<rev>` is the revision CI built, which is what an updater looks its own entry up by; `latest/` names the newest build a system published, with the revision that wrote it so a consumer can tell whether what it has is what this names. Only a push to `main` writes `latest/`, so a pull request's build never moves it, and each system moves only its own files.
 
 This index is agent-distro's. A consumer that publishes its own builds names its own index with `caIndex` (`services.agent-distro.caIndex`, or `mkUpdater`'s `caIndex`) — an `https://` base URL with no credentials, query or fragment, the only kind the updater will fetch from; anything else is ignored with a warning, and the update skips. Its revisions are not in this index, and an entry that is not there leaves the update skipped too.[^ca-index]
 
@@ -962,7 +966,7 @@ cd test && nix build --no-link .#checks.x86_64-linux.{reader,launch-plugins,open
 - **Required checks.** `just protect --dry-run` prints the contexts main's ruleset requires; `just protect` sets them, from what the pipeline and `cache.yml` say they are.[^protect]
 - **Daily sources.** The daily update runs `.github/scripts/update-sources.sh`,[^update-sources] then updates the root and test locks.
 - **Report.** The update report reads resolved versions and each harness's release-note metadata.
-- **Cache.** `cache.yml` pushes realised paths to [the kolu cache](#binary-cache),[^odu-cache-token] and publishes the package's content-addressed rewrite with the index that names it, on the `ca-index` branch of this repository, through the `publish-closure` action it shares with kolu ([juspay/kolu#2294](https://github.com/juspay/kolu/pull/2294)) ([The binary cache](#binary-cache)).
+- **Cache.** `cache.yml` pushes realised paths to [the kolu cache](#binary-cache),[^odu-cache-token] and publishes the package's and each harness launcher's content-addressed rewrite with the index that names them, on the `ca-index` branch of this repository, through the `publish-closure` action it shares with kolu ([juspay/kolu#2294](https://github.com/juspay/kolu/pull/2294)) ([The binary cache](#binary-cache)).
 - **Retention.** A run on main, and that workflow's push, hold what they pushed, so the package keeps being served between pushes.[^odu-cache-hold]
 - **Merge gate.** The daily update PR enables auto-merge, so it lands once every context the ruleset requires is green.[^auto-merge]
 - **Consumers.** They run `nix flake update agent-distro`.

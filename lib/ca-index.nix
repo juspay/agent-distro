@@ -7,6 +7,12 @@
 # under the flake attribute the index names it by (src/update/ca-index.ts
 # `ATTRIBUTE`).
 #
+# CI writes one entry per harness launcher beside it, the same `{ rev, ia,
+# ca? }` shape under the flake's own name — `agy`, `claude`, `codex`, `omp`,
+# `opencode`, `pi` (`packages.<system>.<name>`) — so a consumer that installs
+# one agent asks for it by the name it knows. The updater reads `default.json`
+# alone.
+#
 # CI publishes to `branch` through kolu's shared publisher (the
 # `publish-closure` action, juspay/kolu#2294), which is handed
 # `binary-cache.json` — the declaration this repository checks in, because the

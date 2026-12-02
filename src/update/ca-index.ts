@@ -17,6 +17,8 @@ export function takesContentAddressed(system: string): boolean {
  * (`packages.<system>.default`). CI publishes each entry under the attribute
  * it published (`.github/workflows/cache.yml`), so the file is this name;
  * `mkUpdater`'s `attribute` is that same name for a build that names another.
+ * The index also carries one entry per harness launcher under the launcher's
+ * name (`packages.<system>.agy` and so on); the updater reads this one.
  * The callers resolve a config's `attribute` against this once
  * (src/update/update.ts), and hand `indexEntryUrl` the result.
  */
