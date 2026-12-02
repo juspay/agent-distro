@@ -48,6 +48,13 @@ function install(home: string, marketplace = 'agent-distro-0000000000000000', mo
   }
 }
 
+test('a home that does not exist yet is created', () => {
+  const home = join(temporary(), 'codex-home');
+  assert.ok(!existsSync(home));
+  install(home);
+  assert.ok(existsSync(join(home, 'plugins/cache/agent-distro-0000000000000000/example/1.0.0/plugin.json')));
+});
+
 test('an interrupted install is never taken for a finished one', () => {
   const home = join(temporary(), 'codex-home');
   mkdirSync(home);

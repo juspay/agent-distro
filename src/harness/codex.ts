@@ -108,6 +108,9 @@ export function ensureInstalled(home: string, codex: string, source: string, mar
 
 function install(home: string, codex: string, source: string, marketplace: string, name: string) {
   const id = `${name}@${marketplace}`;
+  // Codex creates its home when it starts; a launch on a fresh account meets
+  // a home that does not exist yet, and the scratch one goes inside it.
+  mkdirSync(home, { recursive: true });
   const scratch = mkdtempSync(join(home, SCRATCH));
   try {
     const result = spawnSync(codex, ['-c', source, 'plugin', 'add', id], {

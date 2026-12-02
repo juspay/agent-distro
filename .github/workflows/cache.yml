@@ -139,8 +139,9 @@ jobs:
   # `<rev>/<system>/<attribute>.json` (plus `latest/` on a push to main) to the
   # index `binary-cache.json` names (kept equal to lib/ca-index.nix). A closure
   # a host cannot fetch fails this job, and the index does not move. The
-  # attribute is the one package's: `default` (src/update/ca-index.ts
-  # `ATTRIBUTE`).
+  # entries are the one package, `default` (src/update/ca-index.ts
+  # `ATTRIBUTE`), and one per harness launcher under the launcher's own flake
+  # name — `agy`, `claude`, `codex`, `omp`, `opencode`, `pi`.
   #
   # Its own job, after the warm: the action's Nix has to be this job's only
   # Nix, and the signed closures `build` just pushed are what this job's builds
@@ -166,19 +167,30 @@ jobs:
           # this checkout, with the credential checkout leaves in .git/config.
           persist-credentials: true
 
-      - name: Read the package this publishes
-        id: package
-        # The one package per system, and — until 2026-11-14, thirty days after
-        # the one-package release — the same package under the attribute the
+      - name: Read the packages this publishes
+        id: packages
+        # The one package per system, each harness launcher on its own (the
+        # flake's `packages.<system>.<name>`, so a consumer asks for one agent
+        # by the name it knows), and — until 2026-11-14, thirty days after the
+        # one-package release — the same package under the attribute the
         # profile-keyed index published it as: an installed updater polls
         # `<rev>/<system>/vanilla.json` until it is replaced by one that reads
         # `<rev>/<system>/default.json`, and that PR removes this alias and the
-        # second installable and smoke line here.
+        # `vanilla` installable and smoke line here.
+        #
+        # The `smoke` lines are the launcher's own command: running the
+        # rewritten closure is what says it still execs.
         run: |
           set -eu
-          echo "installables=.#default .#vanilla" >> "$GITHUB_OUTPUT"
+          echo "installables=.#default .#vanilla .#agy .#claude .#codex .#omp .#opencode .#pi" >> "$GITHUB_OUTPUT"
           { echo "smoke<<PACKAGES"
             printf 'default=bin/claude --version\nvanilla=bin/claude --version\n'
+            printf 'agy=bin/agy --version\n'
+            printf 'claude=bin/claude --version\n'
+            printf 'codex=bin/codex --version\n'
+            printf 'omp=bin/omp --version\n'
+            printf 'opencode=bin/opencode --version\n'
+            printf 'pi=bin/pi --version\n'
             echo "PACKAGES"; } >> "$GITHUB_OUTPUT"
 
       # Its client is the declaration's `pusher` — `{"kind": "odu"}` — not an
@@ -194,7 +206,7 @@ jobs:
       # read-back of every published path (juspay/kolu#2398).
       - uses: juspay/kolu/.github/actions/publish-closure@d3f418542a8db4821cad5f2a7042b2036a9bd2da
         with:
-          installables: ${{ steps.package.outputs.installables }}
+          installables: ${{ steps.packages.outputs.installables }}
           # Where the package goes and where its index is written: the
           # declaration this repository checks in, because no Nix exists in
           # this job until the action installs the one it rewrites with.
@@ -205,7 +217,7 @@ jobs:
           # on a pull request its head, never the merge commit GitHub makes for
           # the run — which its own action.yml states once.
           latest: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          smoke: ${{ steps.package.outputs.smoke }}
+          smoke: ${{ steps.packages.outputs.smoke }}
           # The write token for the `kolu-r2` bucket, exported by the action as
           # `ODU_CACHE_TOKEN`. A fork pull request has no secret: the action
           # rewrites and smokes, and pushes and verifies nothing.
