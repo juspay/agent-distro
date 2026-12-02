@@ -36,7 +36,7 @@
  */
 import { fstatSync } from 'node:fs';
 import { formatWithOptions, styleText } from 'node:util';
-import { createConsola, type ConsolaInstance, type LogObject } from 'consola/core';
+import { createConsola, LogLevels, type ConsolaInstance, type LogObject } from 'consola/core';
 import { printable } from './util.ts';
 
 export type Logger = ConsolaInstance;
@@ -113,7 +113,7 @@ export function createLogger({ stream = process.stderr, env = process.env, journ
   // on to the processes it starts, so they do not repeat the warning below.
   const unknown = asked && level !== asked ? asked : null;
   const root = createConsola({
-    level: level === 'silent' ? -1 : level,
+    level: LogLevels[level],
     // Every message, even a repeated one: consola otherwise folds repeats.
     throttle: 0,
     reporters: [{ log: (object) => void stream.write(format(object, stream, toJournal)) }],

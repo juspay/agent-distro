@@ -25,7 +25,7 @@ import type { Adapter } from '../plugin/launch.ts';
 import type { ModelSource } from '../models.ts';
 import { shellQuote } from '../plugin/launcher.ts';
 import { writeSpecPlugin, type Inputs } from '../plugin/resources.ts';
-import { decodeUtf8, isSystemError, realpath, writeTemporary } from '../util.ts';
+import { argument, decodeUtf8, isSystemError, realpath, writeTemporary } from '../util.ts';
 
 type Defaults = Record<string, unknown>;
 
@@ -95,7 +95,7 @@ export function fillDefaults(configPath: string, layers: Defaults[]) {
   // Strict, so a file that is not UTF-8 stops the launch instead of being
   // rewritten with replacement characters.
   const original = exists ? decodeUtf8(readFileSync(config)) : '';
-  let document = parseDocument(original);
+  let document: Document = parseDocument(original);
   if (document.errors.length) throw document.errors[0];
   let preamble = '';
   const contents = document.contents;
@@ -149,7 +149,9 @@ export const adapter: Adapter<Inputs, Inputs> = {
 };
 
 if (import.meta.main) {
-  const [config, ...sources] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const config = argument(args, 0, 'CONFIG');
+  const sources = args.slice(1);
   try {
     const layers = sources.flatMap((source, i) => (sources[i - 1] === '--settings' ? [JSON.parse(source)]
       : source === '--settings' ? [] : [parse(decodeUtf8(readFileSync(source))) ?? {}]));

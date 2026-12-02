@@ -1,0 +1,22 @@
+{
+  // The runtime tree (src/) is run by Node's type stripping and never compiled.
+  // This is its type check: test/flake.nix `typecheck` runs tsc with it. Every
+  // strictness flag here is one a project compiling these sources may use, so
+  // a consumer's stricter build cannot fail on code that passed here.
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["src"]
+}

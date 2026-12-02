@@ -104,6 +104,24 @@
             })
           (import "${agent-distro}/lib/harness-modules.nix")
         // {
+          # src/ against the root tsconfig.json: tsc with every strictness flag
+          # a project compiling these sources may turn on, so its build cannot
+          # fail on code that passed here. `@types/node` is the major of the
+          # runtime's Node (lib/runtime.nix).
+          typecheck =
+            let npins = import "${agent-distro}/lib/npins";
+            in pkgs.runCommand "typecheck-check" { } ''
+              cp -r ${runtime.tree} work
+              chmod -R u+w work
+              cp ${agent-distro}/tsconfig.json work/
+              # Copied, not linked: tsc follows a link to its store path, from
+              # where `@types/node` would not find `undici-types`.
+              mkdir work/node_modules/@types
+              cp -r ${npins.types-node { inherit pkgs; }} work/node_modules/@types/node
+              cp -r ${npins.undici-types { inherit pkgs; }} work/node_modules/undici-types
+              ${pkgs.typescript}/bin/tsc -p work/tsconfig.json
+              touch "$out"
+            '';
           # The reader alone, without a VM: invalid manifests, skipped
           # components, and a failed build that names the field.
           reader = pkgs.runCommand "read-plugin-checks"

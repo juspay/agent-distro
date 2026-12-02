@@ -115,3 +115,12 @@ export function processIdentity(pid: number): string | null {
   }
 }
 
+/**
+ * Positional argument `index` of a program's arguments, which its usage line
+ * calls `name`; a missing one is an error that names it.
+ */
+export function argument(argv: readonly string[], index: number, name: string): string {
+  const value = argv[index];
+  if (value === undefined) throw new Error(`missing argument ${name}`);
+  return value;
+}

@@ -12,9 +12,12 @@
 import { readFileSync } from 'node:fs';
 import { log } from '../log.ts';
 import { readDescription, writeSpecPlugin } from './resources.ts';
+import { argument } from '../util.ts';
 
 if (import.meta.main) {
-  const [out, argsPath] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  const out = argument(argv, 0, 'OUT');
+  const argsPath = argument(argv, 1, 'ARGS_JSON');
   const args: { bash: string; env: string; description: string } = JSON.parse(readFileSync(argsPath, 'utf8'));
   const description = readDescription(args.description);
   writeSpecPlugin(description, out, args, (message) => log.plugin.warn(`${description.root}: ${message}`));

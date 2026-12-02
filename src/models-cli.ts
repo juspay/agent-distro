@@ -18,6 +18,7 @@
 import { spawnSync } from 'node:child_process';
 import { log } from './log.ts';
 import { parseModels, type ModelSource, type Models } from './models.ts';
+import { argument } from './util.ts';
 
 /** The answer for `harness`, or a thrown Error whose message is the failure's words. */
 export function listModels(harness: string, launcher: string, source: ModelSource): Models {
@@ -47,7 +48,9 @@ export function listModels(harness: string, launcher: string, source: ModelSourc
 }
 
 if (import.meta.main) {
-  const [harness, launcher] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const harness = argument(args, 0, 'HARNESS');
+  const launcher = argument(args, 1, 'LAUNCHER');
   // The harness is the argument, as src/plugin/launch.ts loads its adapter.
   const { models } = await import(`./harness/${harness}.ts`) as { models: ModelSource };
   try {

@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path';
 import { log } from '../log.ts';
 import { cacheRoot, LaunchError, printable } from '../plugin/launch.ts';
 import { wouldCompile } from '../update/update.ts';
-import { isFile, isSystemError } from '../util.ts';
+import { argument, isFile, isSystemError } from '../util.ts';
 import { findProfile, MANIFEST, nixEnvironment, prefetch, profileValue, type Info } from './resolve.ts';
 
 type Caches = { substituters: string[]; trustedPublicKeys: string[] };
@@ -29,7 +29,9 @@ type Caches = { substituters: string[]; trustedPublicKeys: string[] };
 const USAGE = `usage: check-profile [DIR|FILE]`;
 
 function run(argv: string[]): number {
-  const [infoPath, cachesPath, ...rest] = argv;
+  const infoPath = argument(argv, 0, 'INFO_JSON');
+  const cachesPath = argument(argv, 1, 'CACHES_JSON');
+  const rest = argv.slice(2);
   if (rest.length > 1) {
     log.profile.error(USAGE);
     return 2;

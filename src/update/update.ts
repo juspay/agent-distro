@@ -34,7 +34,7 @@ import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { log, type Logger } from '../log.ts';
-import { realpath } from '../util.ts';
+import { argument, realpath } from '../util.ts';
 import { checkCaches } from './cache.ts';
 import { parseStamp, SCHEDULED_ATTEMPTS, SCHEDULED_RETRY_SECONDS, updateDue } from './due.ts';
 import { appendHistory } from './history-log.ts';
@@ -513,8 +513,9 @@ function cacheWarnings(config: Config): number {
 }
 
 if (import.meta.main) {
-  const [path, mode] = process.argv.slice(2);
-  const config: Config = JSON.parse(readFileSync(path, 'utf8'));
+  const args = process.argv.slice(2);
+  const config: Config = JSON.parse(readFileSync(argument(args, 0, 'CONFIG_JSON'), 'utf8'));
+  const mode = args[1];
   if (mode === undefined) process.exitCode = await update(config);
   else if (mode === '--progress') process.exitCode = await update(config, jsonReport(), new NixLog());
   else if (mode === '--scheduled') process.exitCode = await scheduled(config);

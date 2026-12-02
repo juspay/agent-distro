@@ -171,7 +171,7 @@ export function storeKey(root: string): string | null {
   if (Buffer.byteLength(key) <= NAME_MAX) return key;
   // `#` is one character encodeURIComponent always escapes, so this form
   // cannot be the encoding of any path.
-  return 'store-' + encodeURIComponent(relative.split('/')[0]).slice(0, 120) + '#' + sha256(relative);
+  return 'store-' + encodeURIComponent(relative.replace(/\/.*/s, '')).slice(0, 120) + '#' + sha256(relative);
 }
 
 /**
@@ -387,8 +387,8 @@ function removeIfEmpty(directory: string) {
  * `contentKey`); `<dir>` names the runtime that translated it.
  */
 export function translationKey(path: string, harness: string): string | null {
-  const match = /^\/.*\/agent-distro\/plugins\/([^/]+)\/([^/]+)\/[^/]+\/out$/.exec(path);
-  return match && match[2] === harness ? match[1] : null;
+  const [, key, translated] = /^\/.*\/agent-distro\/plugins\/([^/]+)\/([^/]+)\/[^/]+\/out$/.exec(path) ?? [];
+  return key !== undefined && translated === harness ? key : null;
 }
 
 /**

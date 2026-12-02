@@ -46,7 +46,7 @@ import { hold, isHolder, isRunning, release, translationKey, type Adapter, type 
 import type { ModelSource } from '../models.ts';
 import type { Description } from '../plugin/read.ts';
 import { copySkills, launchable, writeLauncher, type Inputs } from '../plugin/resources.ts';
-import { isSystemError, lexists, processIdentity, writeTemporary } from '../util.ts';
+import { argument, isSystemError, lexists, processIdentity, writeTemporary } from '../util.ts';
 
 /** Antigravity's own manifest schema: the folder is an Antigravity plugin, not an Agent Plugins one. */
 const SCHEMA = 'https://antigravity.google/schemas/v1/plugin.json';
@@ -316,9 +316,9 @@ export const models: ModelSource = {
       const lines = stdout.split('\n').map((line) => line.trimEnd()).filter(Boolean);
       if (!lines.length) throw new Error('no models, and no word why');
       return lines.map((line) => {
-        const match = MODEL_LINE.exec(line);
-        if (!match) throw new Error(`${JSON.stringify(line)}, not a model's slug and name`);
-        return match[1];
+        const slug = MODEL_LINE.exec(line)?.[1];
+        if (slug === undefined) throw new Error(`${JSON.stringify(line)}, not a model's slug and name`);
+        return slug;
       });
     },
   },
@@ -379,7 +379,7 @@ function settleLocked(pid: string, wanted: string) {
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
-  if (command === 'link') link(rest[0], rest[1], rest[2], rest.slice(3));
-  else if (command === 'settle-locked') settleLocked(rest[0], rest[1]);
+  if (command === 'link') link(argument(rest, 0, 'FLOCK'), argument(rest, 1, 'SESSION_PID'), argument(rest, 2, 'WANTED_JSON'), rest.slice(3));
+  else if (command === 'settle-locked') settleLocked(argument(rest, 0, 'PID'), argument(rest, 1, 'WANTED'));
   else throw new Error(`unknown command: ${command}`);
 }

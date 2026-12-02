@@ -18,6 +18,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { writeAddressed } from '../plugin/launch.ts';
+import { argument } from '../util.ts';
 
 type Json = Record<string, unknown>;
 
@@ -47,7 +48,10 @@ function withoutLauncherKeys(settings: Json): Json {
 }
 
 if (import.meta.main) {
-  const [base, settingsJson, directory] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const base = argument(args, 0, 'BASE');
+  const settingsJson = argument(args, 1, 'SETTINGS_JSON');
+  const directory = argument(args, 2, 'DIRECTORY');
   const config: unknown = JSON.parse(readFileSync(base, 'utf8'));
   if (!isObject(config)) throw new Error(`${base} is not an OpenCode session config`);
   const settings: unknown = JSON.parse(settingsJson);

@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { nameText, sourceText, type InEffect, type Listing } from '../listing.ts';
 import { log } from '../log.ts';
 import { LaunchError, printable } from '../plugin/launch.ts';
-import { isSystemError } from '../util.ts';
+import { argument, isSystemError } from '../util.ts';
 import { resolveProfile, select, workingDirectory, type Info, type Resolved } from './resolve.ts';
 
 /** The profile in effect here, or null when nothing chose one. */
@@ -34,18 +34,18 @@ function listingProfile({ name, description, source, origin, over }: Resolved): 
 }
 
 function run(argv: string[]): number {
-  const [command, infoPath, ...rest] = argv;
-  const info: Info = JSON.parse(readFileSync(infoPath, 'utf8'));
+  const [command, ...rest] = argv;
+  const info: Info = JSON.parse(readFileSync(argument(rest, 0, 'INFO_JSON'), 'utf8'));
   if (command === 'resolve') {
-    const profile = inEffect(info, rest[0] || undefined);
+    const profile = inEffect(info, rest[1] || undefined);
     // No output is no profile: the launcher resolves the same way, and adds
     // nothing to the harness.
     if (profile) process.stdout.write(JSON.stringify(profile) + '\n');
     return 0;
   }
   if (command !== 'list') throw new Error(`unknown command: ${command}`);
-  const [menu, format] = rest;
-  const listing: Listing = JSON.parse(menu);
+  const listing: Listing = JSON.parse(argument(rest, 1, 'MENU_JSON'));
+  const format = rest[2];
   const profile = inEffect(info, undefined);
   if (format === '--json') {
     process.stdout.write(JSON.stringify({

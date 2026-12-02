@@ -230,10 +230,10 @@ function openai(env: Env, io: Io): Status | undefined {
 /** The `email` claim of an OpenID `id_token`, or undefined when it is absent or the token does not decode. */
 function idTokenEmail(token: unknown): string | undefined {
   if (typeof token !== 'string') return undefined;
-  const parts = token.split('.');
-  if (parts.length !== 3 || parts.some((part) => !part)) return undefined;
+  const [header, payload, signature, ...extra] = token.split('.');
+  if (!header || !payload || !signature || extra.length) return undefined;
   try {
-    const claims = record(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')));
+    const claims = record(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')));
     const email = claims?.email;
     return typeof email === 'string' && email ? email : undefined;
   } catch (error) {

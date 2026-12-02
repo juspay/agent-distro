@@ -27,7 +27,16 @@ import { log } from '../log.ts';
 import { isResolved } from '../profile/resolve.ts';
 import { probe, spec, type Io, type Scheme, type Status } from './auth.ts';
 
-type Row = { name: string; title: string; tagline: string; version?: string; auth?: Status };
+// What Node's readline does and @types/node does not say: a keypress decoded
+// from an escape sequence carries its `code`, and `emitKeypressEvents` reads
+// only `escapeCodeTimeout` from the interface it is given.
+declare module 'node:readline' {
+  interface Key { code?: string }
+  function emitKeypressEvents(stream: NodeJS.ReadableStream, options: { escapeCodeTimeout: number }): void;
+}
+
+/** The listing's harness plus the picker-only `auth`, which the listing never carries. */
+type Row = Harness & { auth?: Status };
 
 // Terminal cells per user-perceived character (grapheme): none for a lone
 // combining or format mark, two for East Asian wide characters, emoji
@@ -60,10 +69,15 @@ export function fit(text: string, n: number): string {
   const parts = split(text);
   let used = 0;
   let kept = 0;
-  while (kept < parts.length && used + cells(parts[kept]) <= n - 1) used += cells(parts[kept++]);
+  for (const part of parts) {
+    if (used + cells(part) > n - 1) break;
+    used += cells(part);
+    kept++;
+  }
   let out = parts.slice(0, kept).join('');
   // Cut inside a word: back off to the last space when that keeps most of the room.
-  if (!/^\s/u.test(parts[kept])) {
+  const next = parts[kept];
+  if (next !== undefined && !/^\s/u.test(next)) {
     const space = out.lastIndexOf(' ');
     if (space > 0 && width(out.slice(0, space)) >= (n - 1) * 0.6) out = out.slice(0, space);
   }
@@ -77,7 +91,11 @@ export function tail(text: string, n: number): string {
   const parts = split(text);
   let used = 0;
   let from = parts.length;
-  while (from > 0 && used + cells(parts[from - 1]) <= n - 1) used += cells(parts[--from]);
+  for (const part of parts.toReversed()) {
+    if (used + cells(part) > n - 1) break;
+    used += cells(part);
+    from--;
+  }
   return '…' + parts.slice(from).join('');
 }
 
@@ -88,9 +106,9 @@ export function tail(text: string, n: number): string {
 export function wrap(text: string, n: number, most: number): string[] {
   const lines: string[] = [];
   for (const word of text.split(/\s+/).filter(Boolean)) {
-    const last = lines.length - 1;
-    if (last >= 0 && width(lines[last]) + 1 + width(word) <= n) {
-      lines[last] += ' ' + word;
+    const last = lines.at(-1);
+    if (last !== undefined && width(last) + 1 + width(word) <= n) {
+      lines[lines.length - 1] = last + ' ' + word;
       continue;
     }
     let line = '';
@@ -105,8 +123,9 @@ export function wrap(text: string, n: number, most: number): string[] {
   }
   if (lines.length <= most) return lines;
   const kept = lines.slice(0, most);
-  const last = kept[most - 1];
-  kept[most - 1] = width(last) < n ? ellipsis(last) : fit(last + ' …', n);
+  const last = kept.pop();
+  if (last === undefined) return kept;
+  kept.push(width(last) < n ? ellipsis(last) : fit(last + ' …', n));
   return kept;
 }
 
@@ -474,11 +493,12 @@ async function plain(menu: Menu): Promise<string> {
     const value = line.done ? '' : line.value.trim();
     if (line.done || value === 'q' || value === '\x1b') return '';
     const index = value ? Number(value) - 1 : at;
-    if (!/^[0-9]*$/.test(value) || !(index >= 0 && index < count)) {
+    const row = /^[0-9]*$/.test(value) ? rows[index] : undefined;
+    if (row === undefined) {
       say(`Not a choice: ${value}. Enter a number from 1 to ${count} or q.`);
       continue;
     }
-    return rows[index].name;
+    return row.name;
   }
 }
 
@@ -494,10 +514,11 @@ function parseArguments(args: string[]) {
   } catch (error) {
     usage((error as Error).message);
   }
-  if (parsed.positionals.length !== 1) usage('expected one MENU_JSON argument');
+  const [menu, ...extra] = parsed.positionals;
+  if (menu === undefined || extra.length) usage('expected one MENU_JSON argument');
   let listing: Listing;
   try {
-    listing = parseListing(JSON.parse(parsed.positionals[0]));
+    listing = parseListing(JSON.parse(menu));
   } catch (error) {
     usage(`MENU_JSON is not a listing: ${(error as Error).message}`);
   }
@@ -557,7 +578,6 @@ function openTerminal(): number | undefined {
 async function main() {
   const { listing, auth, profile, remembered } = parseArguments(process.argv.slice(2));
   // Auth is a launch-time fact: probe every row once, before drawing.
-  // `Row` is the listing's harness plus the picker-only `auth`, which the listing never carries.
   const rows: Row[] = listing.harnesses;
   for (const row of rows) {
     const scheme = auth[row.name];
