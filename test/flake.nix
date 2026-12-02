@@ -160,6 +160,85 @@
               same "--standalone $TMPDIR/project" "$TMPDIR/project"
               touch "$out"
             '';
+          # The Claude launcher's arguments, without a VM or the harness: every
+          # argument reaches Claude Code byte for byte, whether or not the
+          # launch passes a `--settings` of its own. Built against a package
+          # that prints each argument separated by a NUL, which no argument can
+          # hold.
+          claude-arguments =
+            let
+              argv = pkgs.writeShellScriptBin "claude" ''printf '%s\0' "$@"'' // { version = "0"; };
+              launcher = (agent-distro.lib.mkLaunchers {
+                inherit pkgs;
+                sources = _: _: argv;
+              }).claude;
+            in
+            pkgs.runCommand "claude-arguments-check" { nativeBuildInputs = [ pkgs.bash ]; } ''
+              export HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache"
+              unset AI_PROFILE AGENT_DISTRO_PLUGINS
+              mkdir -p "$HOME" "$XDG_CACHE_HOME" "$TMPDIR/project/.claude"
+              cd "$TMPDIR/project"
+              claude=${lib.getExe launcher}
+
+              # What a launch settles when the user has decided none of it: the
+              # shipped table (src/harness/claude.ts `SESSION_DEFAULTS`).
+              defaults='{"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false}'
+
+              # Arguments no quoting rule may touch: a space, both kinds of
+              # quote, `$`, a backslash, a newline, a glob and an empty string.
+              args=( 'a b' "single'quote" 'double"quote' '$HOME' 'back\slash' $'new\nline' '*' "" )
+
+              call=()
+              expect=()
+              check() {
+                "$claude" "''${call[@]}" > "$TMPDIR/actual"
+                printf '%s\0' "''${expect[@]}" > "$TMPDIR/expected"
+                if ! cmp -s "$TMPDIR/expected" "$TMPDIR/actual"; then
+                  echo "claude-arguments: $1" >&2
+                  echo "expected:" >&2; od -An -c "$TMPDIR/expected" >&2
+                  echo "actual:" >&2; od -An -c "$TMPDIR/actual" >&2
+                  exit 1
+                fi
+              }
+
+              # No flag of the caller's: the launcher's own settings lead, and
+              # the caller's arguments arrive exactly as given, as before.
+              call=( "''${args[@]}" )
+              expect=( --settings "$defaults" "''${args[@]}" )
+              check "no caller flag"
+
+              # A readable settings of the caller's, in each spelling: one value
+              # is composed, and every other argument is untouched.
+              call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' "''${args[@]}" )
+              expect=( "''${args[@]}" --settings '{"autoCompactEnabled":true,"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false}' "''${args[@]}" )
+              check "inline JSON, two words"
+
+              call=( "''${args[@]}" '--settings={"autoCompactEnabled":true}' )
+              expect=( "''${args[@]}" '--settings={"autoCompactEnabled":true,"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false}' )
+              check "inline JSON, one word"
+
+              printf '%s' '{"autoCompactEnabled":true}' > "$TMPDIR/mine.json"
+              call=( "''${args[@]}" --settings "$TMPDIR/mine.json" )
+              expect=( "''${args[@]}" --settings '{"autoCompactEnabled":true,"attribution":{"commit":"","pr":""},"promptSuggestionEnabled":false}' )
+              check "a file"
+
+              # A value Claude Code cannot read is left alone, and nothing is
+              # added to it: the caller's arguments arrive exactly as given.
+              call=( "''${args[@]}" --settings '{bad' "''${args[@]}" )
+              expect=( "''${call[@]}" )
+              check "unreadable settings"
+
+              # Every row decided by the user's settings file: no flag at all,
+              # with or without a settings of the caller's.
+              printf '%s' "$defaults" > .claude/settings.json
+              call=( "''${args[@]}" )
+              expect=( "''${call[@]}" )
+              check "every row decided"
+              call=( "''${args[@]}" --settings '{"autoCompactEnabled":true}' )
+              expect=( "''${call[@]}" )
+              check "every row decided, with a caller's settings"
+              touch "$out"
+            '';
           # The OMP launcher's setup-wizard rule, without a VM or OMP: a
           # non-empty `settings.omp` exports `OMP_SKIP_SETUP`, a profile that
           # says nothing leaves it unset, and the user's own value survives.
