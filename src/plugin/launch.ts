@@ -612,7 +612,7 @@ const quote = (value: string) => "'" + value.replace(/'/g, `'"'"'`) + "'";
  * AGENT_DISTRO_PROFILE, else this launch's own resolution; null when there is
  * none at all.
  */
-function profileInEffect(info: Info, env: NodeJS.ProcessEnv): Resolved | null {
+async function profileInEffect(info: Info, env: NodeJS.ProcessEnv): Promise<Resolved | null> {
   const handed = env.AGENT_DISTRO_PROFILE;
   if (handed) {
     let value: unknown;
@@ -699,7 +699,7 @@ export async function main(argsPath: string): Promise<number> {
   // reports the same profile failure, not by whichever harness was launched.
   let logger = log.profile;
   try {
-    const profile = profileInEffect(args, process.env);
+    const profile = await profileInEffect(args, process.env);
     logger = log.plugin;
     const { adapter } = await import(`../harness/${args.harness}.ts`) as { adapter: Adapter };
     const launch = resolve(args.harness, adapter, args, process.env[VARIABLE], process.env, report,
