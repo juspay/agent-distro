@@ -21,7 +21,7 @@ import { argument, isSystemError } from '../util.ts';
 import { resolveProfile, select, workingDirectory, type Info, type Resolved } from './resolve.ts';
 
 /** The profile in effect here, or null when nothing chose one. */
-function inEffect(info: Info, positional: string | undefined): Resolved | null {
+function inEffect(info: Info, positional: string | undefined): Promise<Resolved | null> {
   return resolveProfile(info, select(positional, workingDirectory(), process.env), process.env);
 }
 
@@ -33,11 +33,11 @@ function listingProfile({ name, description, source, origin, over }: Resolved): 
   return { name, description, source, origin, ...(over && { over }) };
 }
 
-function run(argv: string[]): number {
+async function run(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const info: Info = JSON.parse(readFileSync(argument(rest, 0, 'INFO_JSON'), 'utf8'));
   if (command === 'resolve') {
-    const profile = inEffect(info, rest[1] || undefined);
+    const profile = await inEffect(info, rest[1] || undefined);
     // No output is no profile: the launcher resolves the same way, and adds
     // nothing to the harness.
     if (profile) process.stdout.write(JSON.stringify(profile) + '\n');
@@ -46,7 +46,7 @@ function run(argv: string[]): number {
   if (command !== 'list') throw new Error(`unknown command: ${command}`);
   const listing: Listing = JSON.parse(argument(rest, 1, 'MENU_JSON'));
   const format = rest[2];
-  const profile = inEffect(info, undefined);
+  const profile = await inEffect(info, undefined);
   if (format === '--json') {
     process.stdout.write(JSON.stringify({
       ...listing,
@@ -64,7 +64,7 @@ function run(argv: string[]): number {
 
 if (import.meta.main) {
   try {
-    process.exitCode = run(process.argv.slice(2));
+    process.exitCode = await run(process.argv.slice(2));
   } catch (error) {
     if (!(error instanceof LaunchError) && !isSystemError(error)) throw error;
     log.profile.error((error as Error).message);

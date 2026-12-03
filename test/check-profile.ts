@@ -60,7 +60,23 @@ if (args[0] === 'eval') {
   process.stdout.write(JSON.stringify(given.attributes.map((attribute) => table[attribute])));
 } else if (args[0] === 'flake' && args[1] === 'prefetch') {
   const answer = path.join(bin, 'refs', encodeURIComponent(args.at(-1)));
+  if (args.at(-1).startsWith('slow:')) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+    console.error('error: cannot fetch'); process.exit(1);
+  }
   if (args.at(-1).startsWith('silent:')) { console.log('fetching\\nhalfway'); process.exit(3); }
+  // How many fetches were running together: a marker while this one runs, and
+  // the count it saw, for the test that forbids fetching them one at a time.
+  if (process.env.PREFETCH_OVERLAP) {
+    const dir = process.env.PREFETCH_OVERLAP;
+    fs.mkdirSync(dir, { recursive: true });
+    const mine = path.join(dir, 'running-' + process.pid);
+    fs.writeFileSync(mine, '');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+    const together = fs.readdirSync(dir).filter((name) => name.startsWith('running-')).length;
+    fs.writeFileSync(path.join(dir, 'seen-' + process.pid), String(together));
+    fs.rmSync(mine);
+  }
   if (!fs.existsSync(answer)) { console.error('error: cannot fetch'); process.exit(1); }
   process.stdout.write(fs.readFileSync(answer, 'utf8'));
 } else if (args[0] === 'build' && args.includes('--dry-run')) {
@@ -92,12 +108,25 @@ function reference(name: string, storePath: string, dir?: string, rev?: string) 
   }));
 }
 
+/**
+ * The most `nix flake prefetch` processes the stand-in ever saw running at
+ * once, in that many directories' `PREFETCH_OVERLAP` answers (one directory
+ * per test, or one per ask).
+ */
+function mostAtOnce(...directories: string[]): number {
+  const seen = directories.flatMap((directory) => (existsSync(directory)
+    ? readdirSync(directory).filter((name) => name.startsWith('seen-'))
+      .map((name) => Number(readFileSync(join(directory, name), 'utf8')))
+    : []));
+  return Math.max(0, ...seen);
+}
+
 const info = { nixpkgs: '/nix/store/00000000000000000000000000000000-nixpkgs', system: 'x86_64-linux' };
 /** What the fake nix last evaluated: its arguments, what it was given and its environment. */
 const lastEvaluation = () => JSON.parse(readFileSync(join(bin, 'eval.json'), 'utf8'));
 
-/** Run `body` collecting what it writes to stderr. */
-function stderrOf(body: () => void): string {
+/** Run `body` collecting what it writes to stderr, until it settles. */
+async function stderrOf(body: () => Promise<unknown> | unknown): Promise<string> {
   const write = process.stderr.write;
   let written = '';
   process.stderr.write = ((chunk: string) => {
@@ -105,7 +134,7 @@ function stderrOf(body: () => void): string {
     return true;
   }) as typeof process.stderr.write;
   try {
-    body();
+    await body();
   } finally {
     process.stderr.write = write;
   }
@@ -183,7 +212,7 @@ function builtProfile(directory: string, options: {
 const resolve = (selection: object, env: NodeJS.ProcessEnv = {}) =>
   profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: temporary(), ...env });
 
-test('discovery goes from the working directory up to the git root, and no further', () => {
+test('discovery goes from the working directory up to the git root, and no further', async () => {
   const repo = temporary();
   mkdirSync(join(repo, '.git'));
   mkdirSync(join(repo, 'a/b'), { recursive: true });
@@ -229,7 +258,7 @@ test('discovery goes from the working directory up to the git root, and no furth
   }
 });
 
-test('the stack: a positional profile alone, else every AI_PROFILE entry and the repository', () => {
+test('the stack: a positional profile alone, else every AI_PROFILE entry and the repository', async () => {
   const repo = temporary();
   mkdirSync(join(repo, '.git'));
   const file = join(repo, 'plugin.json');
@@ -261,7 +290,7 @@ test('the stack: a positional profile alone, else every AI_PROFILE entry and the
   assert.deepEqual(select(undefined, outside, { AI_PROFILE: '' }), []);
   assert.deepEqual(select(undefined, outside, { AI_PROFILE: '   ' }), []);
   assert.deepEqual(select(undefined, undefined), []);
-  assert.equal(profile.resolveProfile(info, [], { XDG_CACHE_HOME: temporary() }), null);
+  assert.equal(await profile.resolveProfile(info, [], { XDG_CACHE_HOME: temporary() }), null);
 });
 
 /** A team profile's environment and settings: a value, a secret, and a harness section. */
@@ -275,7 +304,7 @@ function stored(name: string) {
   return { name, drvPath: join(out, `${name}.drv`), out, bin: join(out, 'bin') };
 }
 
-test('a repository\'s profile composes over AI_PROFILE', () => {
+test('a repository\'s profile composes over AI_PROFILE', async () => {
   const team = plugin('team');
   const mine = plugin('mine');
   const teamPackage = stored('team-tool');
@@ -297,7 +326,7 @@ test('a repository\'s profile composes over AI_PROFILE', () => {
   // Plugins and packages are both, the user's first (each profile's own
   // directory is its first plugin); the repository sets no env or settings, so
   // the user's are in effect.
-  const composed = inEffect(undefined, repo);
+  const composed = await inEffect(undefined, repo);
   assert.deepEqual(composed, {
     name: 'repo', description: 'Repo', source: 'repository', origin: file,
     over: { name: 'elsewhere', description: 'Team', source: 'variable', origin: elsewhere },
@@ -322,7 +351,7 @@ test('a repository\'s profile composes over AI_PROFILE', () => {
       settings: { omp: { modelRoles: { default: 'litellm/xl' } } },
     },
   });
-  const stacked = inEffect(undefined, temporary(), { XDG_CACHE_HOME: env.XDG_CACHE_HOME, AI_PROFILE: `${elsewhere} ${gateway}` });
+  const stacked = await inEffect(undefined, temporary(), { XDG_CACHE_HOME: env.XDG_CACHE_HOME, AI_PROFILE: `${elsewhere} ${gateway}` });
   assert.deepEqual(stacked, {
     name: 'gateway', description: 'Gateway', source: 'variable', origin: gateway,
     over: { name: 'elsewhere', description: 'Team', source: 'variable', origin: elsewhere },
@@ -336,7 +365,7 @@ test('a repository\'s profile composes over AI_PROFILE', () => {
   // The middle one is named in between: three entries, `a b repo`.
   const middle = temporary();
   manifestProfile(middle, { name: 'middle', description: 'Middle' });
-  const triple = inEffect(undefined, repo, { XDG_CACHE_HOME: env.XDG_CACHE_HOME, AI_PROFILE: `${elsewhere} ${middle}` });
+  const triple = await inEffect(undefined, repo, { XDG_CACHE_HOME: env.XDG_CACHE_HOME, AI_PROFILE: `${elsewhere} ${middle}` });
   assert.equal(listing.nameText(triple), 'elsewhere + middle + repo');
   assert.equal(listing.sourceText(triple),
     `from ${file} over AI_PROFILE=${middle} over AI_PROFILE=${elsewhere}`);
@@ -350,28 +379,28 @@ test('a repository\'s profile composes over AI_PROFILE', () => {
     name: 'repo', description: 'Repo',
     extension: { plugins: [mine], env: ownEnv, settings: ownSettings },
   });
-  const own = inEffect(undefined, repo);
+  const own = await inEffect(undefined, repo);
   assert.deepEqual(own.env, { ...PROFILE_ENV, ...ownEnv });
   assert.deepEqual(own.settings, { ...PROFILE_SETTINGS, ...ownSettings });
   // Without AI_PROFILE the repository's is the whole stack, and names nothing
   // beneath it.
-  const alone = inEffect(undefined, repo, { XDG_CACHE_HOME: env.XDG_CACHE_HOME });
+  const alone = await inEffect(undefined, repo, { XDG_CACHE_HOME: env.XDG_CACHE_HOME });
   assert.equal(alone.over, undefined);
   assert.deepEqual(alone.plugins, [realpathSync(repo), realpathSync(mine)]);
   assert.equal(listing.nameText(alone), 'repo');
   assert.equal(listing.sourceText(alone), `from ${file}`);
   // Outside the repository, AI_PROFILE alone.
-  const variable = inEffect(undefined, temporary());
+  const variable = await inEffect(undefined, temporary());
   assert.deepEqual([variable.name, variable.source, variable.over, variable.plugins, variable.env, variable.settings],
     ['elsewhere', 'variable', undefined, [realpathSync(elsewhere), realpathSync(team)], PROFILE_ENV, PROFILE_SETTINGS]);
   // A positional profile is that one, exactly: nothing beneath it.
-  assert.deepEqual(inEffect(repo, repo), {
+  assert.deepEqual(await inEffect(repo, repo), {
     name: 'repo', description: 'Repo', source: 'positional', origin: repo,
     plugins: [realpathSync(repo), realpathSync(mine)], env: ownEnv, settings: ownSettings, paths: [],
   });
 });
 
-test('each profile of the stack is cached on its own, and a second launch reads nothing again', () => {
+test('each profile of the stack is cached on its own, and a second launch reads nothing again', async () => {
   const elsewhere = temporary();
   manifestProfile(elsewhere, { name: 'elsewhere' });
   const repo = temporary();
@@ -381,71 +410,71 @@ test('each profile of the stack is cached on its own, and a second launch reads 
   const env = { XDG_CACHE_HOME: cache, AI_PROFILE: elsewhere };
   const stack = profile.select(undefined, repo, env);
   const start = calls('eval');
-  profile.resolveProfile(info, stack, env);
+  await profile.resolveProfile(info, stack, env);
   assert.equal(calls('eval') - start, 0, 'no packages: nothing to evaluate');
   assert.equal(readdirSync(join(cache, 'agent-distro/profiles')).length, 2, 'one entry per file');
-  assert.equal(profile.resolveProfile(info, stack, env).name, 'repo');
+  assert.equal((await profile.resolveProfile(info, stack, env)).name, 'repo');
 });
 
-test('a profile of the stack that cannot be read is named as the user gave it', () => {
+test('a profile of the stack that cannot be read is named as the user gave it', async () => {
   const repo = temporary();
   mkdirSync(join(repo, '.git'));
   const file = manifestProfile(repo, { name: 'repo' });
   const inEffect = (cwd: string, env: NodeJS.ProcessEnv) =>
     profile.resolveProfile(info, profile.select(undefined, cwd, env), { XDG_CACHE_HOME: temporary(), ...env });
-  assert.throws(() => inEffect(repo, { AI_PROFILE: 'github:no/team' }),
+  await assert.rejects(async () => inEffect(repo, { AI_PROFILE: 'github:no/team' }),
     /^Error: AI_PROFILE=github:no\/team \(entry 1 of 1\): cannot fetch:/);
   // In a stack, the entry that failed and its place are both named.
   const good = manifestProfile(temporary(), { name: 'good' });
-  assert.throws(() => inEffect(repo, { AI_PROFILE: `${good} github:no/team` }),
+  await assert.rejects(async () => inEffect(repo, { AI_PROFILE: `${good} github:no/team` }),
     /^Error: AI_PROFILE=github:no\/team \(entry 2 of 2\): cannot fetch:/);
   assert.ok(existsSync(file));
   assert.ok(existsSync(good));
 });
 
-test('an agent-distro.nix is refused wherever it is found, naming the file and saying to migrate', () => {
+test('an agent-distro.nix is refused wherever it is found, naming the file and saying to migrate', async () => {
   const directory = temporary();
   const legacy = join(directory, 'agent-distro.nix');
   writeFileSync(legacy, '{ name = "legacy"; }');
-  const refused = (body: () => unknown, file: string = legacy) => assert.throws(body, (error: Error) =>
+  const refused = (body: () => Promise<unknown> | unknown, file: string = legacy) => assert.rejects(async () => body(), (error: Error) =>
     error.message.includes(`${file}: agent-distro.nix is no longer read`)
     && error.message.includes('a profile is a plugin.json')
     && error.message.includes('extensions."asia.nixos.agent-distro"')
     && error.message.includes('agent-distro.kolu.dev/#profiles')
     && error.message.includes('agent-distro.schema.json'));
   // A positional selector…
-  refused(() => resolve({ source: 'positional', origin: directory }));
+  await refused(() => resolve({ source: 'positional', origin: directory }));
   // …an AI_PROFILE entry, named with its place…
-  refused(() => profile.resolveProfile(info, [{ source: 'variable', origin: directory, entry: { position: 1, count: 1 } }],
+  await refused(() => profile.resolveProfile(info, [{ source: 'variable', origin: directory, entry: { position: 1, count: 1 } }],
     { XDG_CACHE_HOME: temporary() }));
   // …and the repository a launch starts in, even where a plugin.json is beside it.
   const repo = temporary();
   mkdirSync(join(repo, '.git'));
   const repoLegacy = join(repo, 'agent-distro.nix');
   writeFileSync(repoLegacy, '{ name = "legacy"; }');
-  refused(() => profile.resolveProfile(info, profile.select(undefined, repo, {}), { XDG_CACHE_HOME: temporary() }), repoLegacy);
+  await refused(() => profile.resolveProfile(info, profile.select(undefined, repo, {}), { XDG_CACHE_HOME: temporary() }), repoLegacy);
   writeFileSync(join(repo, 'plugin.json'), validManifest());
-  refused(() => profile.resolveProfile(info, profile.select(undefined, repo, {}), { XDG_CACHE_HOME: temporary() }), repoLegacy);
+  await refused(() => profile.resolveProfile(info, profile.select(undefined, repo, {}), { XDG_CACHE_HOME: temporary() }), repoLegacy);
   // An explicitly named file is refused too, as is a file that is not a profile
   // at all.
-  refused(() => resolve({ source: 'positional', origin: legacy }));
-  assert.throws(() => resolve({ source: 'positional', origin: writeFileSync(join(directory, 'other.nix'), '{ }') || join(directory, 'other.nix') }),
+  await refused(() => resolve({ source: 'positional', origin: legacy }));
+  await assert.rejects(async () => resolve({ source: 'positional', origin: writeFileSync(join(directory, 'other.nix'), '{ }') || join(directory, 'other.nix') }),
     /: .*other\.nix is not a plugin\.json/);
 });
 
-test('a reference that is not one is refused, naming the entry and its place in the stack', () => {
-  assert.throws(() => resolve({ source: 'variable', origin: 'nonesuch', entry: { position: 2, count: 3 } }),
+test('a reference that is not one is refused, naming the entry and its place in the stack', async () => {
+  await assert.rejects(async () => resolve({ source: 'variable', origin: 'nonesuch', entry: { position: 2, count: 3 } }),
     /AI_PROFILE=nonesuch \(entry 2 of 3\): not a reference: a path starting with \/\, \.\/ or \.\.\/, or a flake reference such as github:owner\/repo/);
-  assert.throws(() => resolve({ source: 'variable', origin: 'nonesuch' }),
+  await assert.rejects(async () => resolve({ source: 'variable', origin: 'nonesuch' }),
     /^Error: AI_PROFILE=nonesuch: not a reference/);
-  assert.throws(() => resolve({ source: 'positional', origin: './missing' }), /profile \.\/missing: no plugin\.json at/);
+  await assert.rejects(async () => resolve({ source: 'positional', origin: './missing' }), /profile \.\/missing: no plugin\.json at/);
 });
 
-test('a built profile is read where it lies: its profile.json, its plugins and its bin', () => {
+test('a built profile is read where it lies: its profile.json, its plugins and its bin', async () => {
   const own = plugin('own');
   const directory = builtProfile(temporary(), { plugins: [{ root: own }] });
   const evaluations = calls('eval');
-  const resolved = resolve({ source: 'positional', origin: directory });
+  const resolved = await resolve({ source: 'positional', origin: directory });
   assert.equal(calls('eval'), evaluations, 'nothing is evaluated');
   assert.deepEqual(resolved, {
     name: 'built', description: 'Built', source: 'positional', origin: directory,
@@ -456,7 +485,7 @@ test('a built profile is read where it lies: its profile.json, its plugins and i
   assert.ok(profile.isResolved(resolved));
   // The same profile, built by this runtime: its descriptions are used.
   const matching = builtProfile(temporary(), { reader: profile.runtimeReader, plugins: [{ root: own }] });
-  const withDescriptions = resolve({ source: 'variable', origin: matching });
+  const withDescriptions = await resolve({ source: 'variable', origin: matching });
   assert.deepEqual(withDescriptions.descriptions, [
     { root: realpathSync(own), description: join(matching, 'share/agent-distro/plugins/0/description.json') },
   ]);
@@ -471,16 +500,16 @@ test('a built profile is read where it lies: its profile.json, its plugins and i
     const broken = temporary();
     mkdirSync(join(broken, 'share/agent-distro'), { recursive: true });
     writeFileSync(join(broken, 'share/agent-distro/profile.json'), file);
-    assert.throws(() => resolve({ source: 'positional', origin: broken }), message);
+    await assert.rejects(async () => resolve({ source: 'positional', origin: broken }), message);
   }
 });
 
-test('a path reference, as the directory or the file; plugin paths stay where they are', () => {
+test('a path reference, as the directory or the file; plugin paths stay where they are', async () => {
   const own = plugin('own');
   const directory = temporary();
   const file = manifestProfile(directory, { name: 'mine', description: 'Mine', extension: { plugins: [own] } });
   for (const origin of [directory, file]) {
-    const resolved = resolve({ source: 'positional', origin });
+    const resolved = await resolve({ source: 'positional', origin });
     assert.deepEqual(resolved, {
       name: 'mine', description: 'Mine', source: 'positional', origin,
       plugins: [realpathSync(directory), realpathSync(own)],
@@ -492,20 +521,20 @@ test('a path reference, as the directory or the file; plugin paths stay where th
   const cwd = process.cwd();
   try {
     process.chdir(directory);
-    assert.equal(resolve({ source: 'positional', origin: '.' }).name, 'mine');
+    assert.equal((await resolve({ source: 'positional', origin: '.' })).name, 'mine');
   } finally {
     process.chdir(cwd);
   }
 });
 
-test('a directory with a plugin.json is a profile: the plugin, plus its extension', () => {
+test('a directory with a plugin.json is a profile: the plugin, plus its extension', async () => {
   const directory = temporary();
   const extra = plugin('extra', directory);
   manifestProfile(directory, {
     name: 'from-manifest', description: 'From a manifest',
     extension: { plugins: ['./extra'], env: PROFILE_ENV, settings: PROFILE_SETTINGS },
   });
-  const resolved = resolve({ source: 'positional', origin: directory });
+  const resolved = await resolve({ source: 'positional', origin: directory });
   // The plugin root is always the first plugin and is never listed; `./extra`
   // is relative to it.
   assert.deepEqual(resolved, {
@@ -517,35 +546,35 @@ test('a directory with a plugin.json is a profile: the plugin, plus its extensio
   assert.ok(profile.isResolved(JSON.parse(JSON.stringify(resolved))));
 });
 
-test('the extension is optional: the plugin alone is a valid profile', () => {
+test('the extension is optional: the plugin alone is a valid profile', async () => {
   const directory = temporary();
   manifestProfile(directory, { name: 'solo', manifest: { description: undefined } });
-  assert.deepEqual(resolve({ source: 'positional', origin: directory }), {
+  assert.deepEqual(await resolve({ source: 'positional', origin: directory }), {
     name: 'solo', description: '', source: 'positional', origin: directory,
     plugins: [realpathSync(directory)], env: {}, settings: {}, paths: [],
   });
 });
 
-test('a manifest that is not a plugin.json profile names what is wrong', () => {
+test('a manifest that is not a plugin.json profile names what is wrong', async () => {
   const directory = temporary();
   writeFileSync(join(directory, 'plugin.json'), JSON.stringify({ name: 'no-schema' }));
-  assert.throws(() => resolve({ source: 'positional', origin: directory }),
+  await assert.rejects(async () => resolve({ source: 'positional', origin: directory }),
     /invalid Agent Plugin: `\$schema` is missing/);
   // Named explicitly, an invalid manifest says so; discovery only walks past
   // one that is not a profile at all (the next test).
   const bad = temporary();
   writeFileSync(join(bad, 'plugin.json'), JSON.stringify({ name: 'x' }));
-  assert.throws(() => resolve({ source: 'positional', origin: bad }),
+  await assert.rejects(async () => resolve({ source: 'positional', origin: bad }),
     /plugin\.json: invalid Agent Plugin: `\$schema` is missing/);
 });
 
-test('a profile\'s packages are nixpkgs attribute paths, evaluated restricted, once', () => {
+test('a profile\'s packages are nixpkgs attribute paths, evaluated restricted, once', async () => {
   const mcp = stored('mcp-nixos-1.0');
   packageAttributes({ 'mcp-nixos': mcp });
   const directory = temporary();
   manifestProfile(directory, { name: 'packaged', extension: { packages: ['mcp-nixos'] } });
   const evaluations = calls('eval');
-  assert.deepEqual(resolve({ source: 'positional', origin: directory }).paths, [mcp.bin]);
+  assert.deepEqual((await resolve({ source: 'positional', origin: directory })).paths, [mcp.bin]);
   // One evaluation with nixpkgs: the extension names the paths, so there is
   // nothing to learn before fetching it.
   assert.equal(calls('eval') - evaluations, 1);
@@ -554,14 +583,14 @@ test('a profile\'s packages are nixpkgs attribute paths, evaluated restricted, o
   // launcher's words. (test-mk-profile.nix covers the real expression.)
   const unknown = temporary();
   manifestProfile(unknown, { name: 'unknown', extension: { packages: ['nope'] } });
-  assert.throws(() => resolve({ source: 'positional', origin: unknown }),
+  await assert.rejects(async () => resolve({ source: 'positional', origin: unknown }),
     /cannot evaluate its asia\.nixos\.agent-distro `packages`:\nerror: profile package: nixpkgs has no attribute nope/);
 });
 
-test('the extension takes four members, and an unknown one is named', () => {
+test('the extension takes four members, and an unknown one is named', async () => {
   const directory = temporary();
   manifestProfile(directory, { name: 'bad', extension: { nope: true } });
-  assert.throws(() => resolve({ source: 'positional', origin: directory }),
+  await assert.rejects(async () => resolve({ source: 'positional', origin: directory }),
     /`asia\.nixos\.agent-distro` has no member `nope`; it takes plugins, packages, env, settings/);
   for (const [extension, message] of [
     [{ plugins: [1] }, /`asia\.nixos\.agent-distro\.plugins` must be an array of strings/],
@@ -570,16 +599,16 @@ test('the extension takes four members, and an unknown one is named', () => {
     [{ env: { 'BAD NAME': 'x' } }, /`BAD NAME` is not an environment variable name/],
     [{ settings: { pi: { } } }, /`pi` is not a harness whose configuration a profile sets \(omp, opencode\)/],
   ] as const) {
-    assert.throws(() => resolve({ source: 'positional', origin: manifestProfile(temporary(), { name: 'bad', extension }) }), message);
+    await assert.rejects(async () => resolve({ source: 'positional', origin: manifestProfile(temporary(), { name: 'bad', extension }) }), message);
   }
 });
 
-test('a directory with no profile file names what is missing', () => {
-  assert.throws(() => resolve({ source: 'positional', origin: temporary() }),
+test('a directory with no profile file names what is missing', async () => {
+  await assert.rejects(async () => resolve({ source: 'positional', origin: temporary() }),
     /: no plugin\.json at /);
 });
 
-test('a profile is cached by content', () => {
+test('a profile is cached by content', async () => {
   const hello = stored('hello-1.0');
   packageAttributes({ hello });
   const directory = temporary();
@@ -589,22 +618,22 @@ test('a profile is cached by content', () => {
   const selection = { source: 'positional', origin: directory };
   const evaluations = () => calls('eval');
   const start = evaluations();
-  assert.deepEqual(profile.resolveProfile(info, [selection], env).paths, [hello.bin]);
+  assert.deepEqual((await profile.resolveProfile(info, [selection], env)).paths, [hello.bin]);
   assert.equal(evaluations() - start, 1);
   // A second launch reads the cache: nothing is evaluated.
-  assert.equal(profile.resolveProfile(info, [selection], env).name, 'cached-manifest');
+  assert.equal((await profile.resolveProfile(info, [selection], env)).name, 'cached-manifest');
   assert.equal(evaluations() - start, 1);
   // New contents are a new entry, under a new key.
   writeFileSync(file, JSON.stringify({
     $schema: SCHEMA, name: 'cached-manifest', description: 'edited',
     extensions: { [profile.EXTENSION]: { packages: ['hello'] } },
   }));
-  assert.equal(profile.resolveProfile(info, [selection], env).description, 'edited');
+  assert.equal((await profile.resolveProfile(info, [selection], env)).description, 'edited');
   assert.equal(evaluations() - start, 2);
   assert.equal(readdirSync(join(cache, 'agent-distro/profiles')).length, 2);
 });
 
-test('flake references are fetched: the profile and its plugin references, every launch', () => {
+test('flake references are fetched: the profile and its plugin references, every launch', async () => {
   const tree = temporary();
   const file = manifestProfile(join(tree, 'sub'), {
     name: 'fetched', extension: { plugins: ['git+file:///plugins?dir=one', '/abs/plugin'] },
@@ -616,7 +645,7 @@ test('flake references are fetched: the profile and its plugin references, every
   const cache = temporary();
   const before = calls('flake prefetch');
   for (let i = 0; i < 2; i++) {
-    const resolved = profile.resolveProfile(info, [{ source: 'variable', origin: 'git+file:///profiles?dir=sub' }], { XDG_CACHE_HOME: cache });
+    const resolved = await profile.resolveProfile(info, [{ source: 'variable', origin: 'git+file:///profiles?dir=sub' }], { XDG_CACHE_HOME: cache });
     assert.deepEqual(resolved.plugins, [realpathSync(join(tree, 'sub')), join(plugins, 'one'), '/abs/plugin']);
   }
   assert.equal(calls('flake prefetch') - before, 4, 'the profile and its plugin reference, at each launch');
@@ -624,14 +653,61 @@ test('flake references are fetched: the profile and its plugin references, every
   // indirect reference needs.
   assert.equal(calls('flake prefetch --option flake-registry  --json git+file:///profiles?dir=sub'), 2);
   reference('my-registry/sub', tree, 'sub');
-  resolve({ source: 'variable', origin: 'my-registry/sub' });
+  await resolve({ source: 'variable', origin: 'my-registry/sub' });
   assert.equal(calls('flake prefetch --json my-registry/sub'), 1, 'an indirect reference keeps the registry');
   assert.ok(existsSync(file));
-  assert.throws(() => resolve({ source: 'variable', origin: 'github:no/such', entry: { position: 1, count: 1 } }),
+  await assert.rejects(async () => resolve({ source: 'variable', origin: 'github:no/such', entry: { position: 1, count: 1 } }),
     /AI_PROFILE=github:no\/such \(entry 1 of 1\): cannot fetch:\nerror: cannot fetch/);
   // Nix failing without a word still says how it failed.
-  assert.throws(() => resolve({ source: 'variable', origin: 'silent:x', entry: { position: 1, count: 1 } }),
+  await assert.rejects(async () => resolve({ source: 'variable', origin: 'silent:x', entry: { position: 1, count: 1 } }),
     /AI_PROFILE=silent:x \(entry 1 of 1\): cannot fetch: nix exited with code 3 and printed no error; its last output: halfway$/);
+});
+
+test('a profile\'s plugin references are fetched together, and every one at every launch', async () => {
+  const plugins = ['git+file:///one', 'git+file:///two', 'git+file:///three'];
+  const directory = temporary();
+  manifestProfile(directory, { name: 'together', extension: { plugins } });
+  const trees = plugins.map((name, index) => {
+    const tree = temporary();
+    plugin(`p${index}`, tree);
+    reference(name, tree);
+    return tree;
+  });
+  const first = { XDG_CACHE_HOME: temporary(), PREFETCH_OVERLAP: temporary() };
+  const selection = { source: 'positional', origin: directory };
+  // The stand-in nix reads the overlap directory from its own environment, as
+  // the nix the resolver runs does; `env` only says where the cache is.
+  const ask = async (env: { XDG_CACHE_HOME: string; PREFETCH_OVERLAP: string }) => {
+    const prior = process.env.PREFETCH_OVERLAP;
+    process.env.PREFETCH_OVERLAP = env.PREFETCH_OVERLAP;
+    try {
+      return await profile.resolveProfile(info, [selection], env);
+    } finally {
+      if (prior === undefined) delete process.env.PREFETCH_OVERLAP;
+      else process.env.PREFETCH_OVERLAP = prior;
+    }
+  };
+  const resolved = await ask(first);
+  assert.deepEqual(resolved.plugins, [realpathSync(directory), ...trees]);
+  // One nix each, all of them before the first answer: the slowest sets the time.
+  assert.equal(mostAtOnce(first.PREFETCH_OVERLAP), plugins.length);
+  // A later ask looks at every reference again — no cache, no skipping — and
+  // still fetches them together (their store paths are known, so none is slow).
+  const later = { XDG_CACHE_HOME: first.XDG_CACHE_HOME, PREFETCH_OVERLAP: temporary() };
+  const before = calls('flake prefetch');
+  assert.deepEqual((await ask(later)).plugins, resolved.plugins);
+  assert.equal(calls('flake prefetch') - before, plugins.length, 'every reference, every launch');
+  assert.equal(mostAtOnce(later.PREFETCH_OVERLAP), plugins.length);
+});
+
+test('when several plugin references fail, the first in the profile\'s order is the one reported', async () => {
+  const directory = temporary();
+  manifestProfile(directory, { name: 'failing', extension: { plugins: ['slow:first', 'silent:second'] } });
+  // The first fails after the second has already failed: the report is the
+  // list's first failure, not the network's.
+  await assert.rejects(async () => profile.resolveProfile(info, [{ source: 'positional', origin: directory }],
+    { XDG_CACHE_HOME: temporary() }),
+  (error: Error) => error.message.includes('plugin slow:first: cannot fetch:\nerror: cannot fetch'));
 });
 
 test('the read is cached per content and evaluator, and swept when unused', async () => {
@@ -642,23 +718,23 @@ test('the read is cached per content and evaluator, and swept when unused', asyn
   const selection = { source: 'positional', origin: directory };
   const evaluations = () => calls('eval');
   const start = evaluations();
-  profile.resolveProfile(info, [selection], env);
-  profile.resolveProfile(info, [selection], env);
+  await profile.resolveProfile(info, [selection], env);
+  await profile.resolveProfile(info, [selection], env);
   assert.equal(evaluations() - start, 0, 'no packages: nothing evaluated');
   const profiles = join(cache, 'agent-distro/profiles');
   const [first] = readdirSync(profiles);
   // New contents are a new read, under a new key.
   writeFileSync(file, JSON.stringify({ $schema: SCHEMA, name: 'edited' }));
-  assert.equal(profile.resolveProfile(info, [selection], env).name, 'edited');
+  assert.equal((await profile.resolveProfile(info, [selection], env)).name, 'edited');
   assert.equal(readdirSync(profiles).length, 2);
   // A corrupt entry is read again rather than failing the launch.
   writeFileSync(join(profiles, first, 'profile.json'), '{');
-  assert.equal(profile.resolveProfile(info, [selection], env).name, 'edited');
+  assert.equal((await profile.resolveProfile(info, [selection], env)).name, 'edited');
   // What no launch used for STALE_DAYS goes when something new is cached.
   const old = new Date(Date.now() - 15 * DAY);
   utimesSync(join(profiles, first), old, old);
   writeFileSync(file, JSON.stringify({ $schema: SCHEMA, name: 'again' }));
-  profile.resolveProfile(info, [selection], env);
+  await profile.resolveProfile(info, [selection], env);
   assert.ok(!readdirSync(profiles).includes(first), 'the stale entry is removed');
   assert.equal(readdirSync(profiles).length, 2);
   // Another agent-distro build — the same evaluators, elsewhere — reuses the
@@ -669,16 +745,16 @@ test('the read is cached per content and evaluator, and swept when unused', asyn
   // Its dependencies, beside it as in the runtime tree.
   symlinkSync(join(src, '../node_modules'), join(copy, '../node_modules'));
   const other = await import(join(copy, 'profile/resolve.ts'));
-  other.resolveProfile(info, [selection], env);
+  await other.resolveProfile(info, [selection], env);
   // A changed packages evaluator is not the same key: the shape it produces may differ.
   // The copy came from the store, so it is read-only until asked otherwise.
   const evaluator = join(copy, 'profile/evaluate-packages.nix');
   chmodSync(evaluator, 0o644);
   writeFileSync(evaluator, readFileSync(evaluator, 'utf8') + '\n# changed\n');
-  other.resolveProfile(info, [selection], env);
+  await other.resolveProfile(info, [selection], env);
 });
 
-test('a profile whose packages come from the binary cache, or the launch stops naming them', () => {
+test('a profile whose packages come from the binary cache, or the launch stops naming them', async () => {
   const store = temporary();
   const out = join(store, 'pkg-1.0');
   const drvPath = join(store, 'pkg-1.0.drv');
@@ -694,20 +770,20 @@ test('a profile whose packages come from the binary cache, or the launch stops n
   // Not in the store and nothing to compile: fetched with nix build --no-link.
   const builds = () => calls('build --no-link');
   const before = builds();
-  const fetching = stderrOf(() => {
-    assert.deepEqual(profile.resolveProfile(info, [selection], env).paths, [join(out, 'bin')]);
+  const fetching = await stderrOf(async () => {
+    assert.deepEqual((await profile.resolveProfile(info, [selection], env)).paths, [join(out, 'bin')]);
   });
   assert.match(fetching, /^agent-distro profile: fetching package pkg-1\.0 from the binary cache …$/m);
   assert.equal(builds() - before, 1);
   // Present: nothing to do.
-  profile.resolveProfile(info, [selection], env);
+  await profile.resolveProfile(info, [selection], env);
   assert.equal(builds() - before, 1);
   // A cache miss stops the launch, naming the package, and builds nothing;
   // nothing is said to be fetched before the dry run has found it cached.
   rmSync(out, { recursive: true });
   writeFileSync(join(bin, 'miss'), '/nix/store/22222222222222222222222222222222-uncached-1.0.drv');
   try {
-    const missed = stderrOf(() => assert.throws(() => profile.resolveProfile(info, [selection], env),
+    const missed = await stderrOf(async () => assert.rejects(async () => profile.resolveProfile(info, [selection], env),
       /package pkg-1\.0 is not in the binary cache \(would build uncached-1\.0\); agent-distro never compiles/));
     assert.ok(!missed.includes('fetching package'), missed);
     assert.equal(builds() - before, 1);
@@ -717,12 +793,12 @@ test('a profile whose packages come from the binary cache, or the launch stops n
   // A collected derivation is read again to get it back.
   rmSync(drvPath);
   const evaluations = calls('eval');
-  assert.deepEqual(profile.resolveProfile(info, [selection], env).paths, [join(out, 'bin')]);
+  assert.deepEqual((await profile.resolveProfile(info, [selection], env)).paths, [join(out, 'bin')]);
   assert.equal(calls('eval') - evaluations, 1);
   assert.equal(builds() - before, 2);
 });
 
-test('a profile\'s packages are evaluated restricted, without network or the user\'s environment', () => {
+test('a profile\'s packages are evaluated restricted, without network or the user\'s environment', async () => {
   packageAttributes({ 'hello': stored('hello-1.0') });
   const directory = temporary();
   const file = manifestProfile(directory, { name: 'isolated', extension: { packages: ['hello'] } });
@@ -730,7 +806,7 @@ test('a profile\'s packages are evaluated restricted, without network or the use
   process.env.SECRET = 'hunter2';
   process.env.NIX_CONFIG = 'access-tokens = github.com=secret';
   try {
-    resolve({ source: 'positional', origin: directory });
+    await resolve({ source: 'positional', origin: directory });
     // nix's configuration is per command: this process's is untouched.
     assert.equal(process.env.NIX_CONFIG, 'access-tokens = github.com=secret');
   } finally {
@@ -752,7 +828,7 @@ test('a profile\'s packages are evaluated restricted, without network or the use
   assert.ok(existsSync(file));
 });
 
-test('nixpkgs is fetched by its locked reference, and only for a profile with packages', () => {
+test('nixpkgs is fetched by its locked reference, and only for a profile with packages', async () => {
   const nixpkgs = 'github:NixOS/nixpkgs/0000000000000000000000000000000000000000?narHash=sha256-AAAA%3D';
   const tree = temporary();
   reference(nixpkgs, tree);
@@ -763,7 +839,7 @@ test('nixpkgs is fetched by its locked reference, and only for a profile with pa
   const bare = temporary();
   packageAttributes({});
   manifestProfile(bare, { name: 'bare' });
-  profile.resolveProfile(referenced, [{ source: 'positional', origin: bare }], env);
+  await profile.resolveProfile(referenced, [{ source: 'positional', origin: bare }], env);
   assert.equal(fetches(), before, 'no packages, no nixpkgs');
   const out = temporary();
   mkdirSync(join(out, 'bin'));
@@ -771,26 +847,26 @@ test('nixpkgs is fetched by its locked reference, and only for a profile with pa
   const packaged = temporary();
   manifestProfile(packaged, { name: 'packaged', extension: { packages: ['p'] } });
   const evaluations = calls('eval');
-  assert.deepEqual(profile.resolveProfile(referenced, [{ source: 'positional', origin: packaged }], env).paths, [join(out, 'bin')]);
+  assert.deepEqual((await profile.resolveProfile(referenced, [{ source: 'positional', origin: packaged }], env)).paths, [join(out, 'bin')]);
   assert.equal(fetches() - before, 1);
   assert.equal(calls('eval') - evaluations, 1);
   assert.equal(lastEvaluation().given.nixpkgs, tree);
   assert.ok(lastEvaluation().args.includes(tree), 'nixpkgs is readable to the evaluation');
   // Its tree already in the store: used as it is, never fetched.
   const storedTree = temporary();
-  profile.resolveProfile({ ...referenced, nixpkgsPath: storedTree }, [{ source: 'positional', origin: packaged }], { XDG_CACHE_HOME: temporary() });
+  await profile.resolveProfile({ ...referenced, nixpkgsPath: storedTree }, [{ source: 'positional', origin: packaged }], { XDG_CACHE_HOME: temporary() });
   assert.equal(fetches() - before, 1);
   assert.equal(lastEvaluation().given.nixpkgs, storedTree);
   // Gone from the store: fetched.
-  profile.resolveProfile({ ...referenced, nixpkgsPath: join(storedTree, 'gone') }, [{ source: 'positional', origin: packaged }], { XDG_CACHE_HOME: temporary() });
+  await profile.resolveProfile({ ...referenced, nixpkgsPath: join(storedTree, 'gone') }, [{ source: 'positional', origin: packaged }], { XDG_CACHE_HOME: temporary() });
   assert.equal(fetches() - before, 2);
   assert.equal(lastEvaluation().given.nixpkgs, tree);
   // One that cannot be fetched is named once, in the label.
-  assert.throws(() => profile.resolveProfile({ ...info, nixpkgs: 'github:no/nixpkgs' }, [{ source: 'positional', origin: packaged }],
+  await assert.rejects(async () => profile.resolveProfile({ ...info, nixpkgs: 'github:no/nixpkgs' }, [{ source: 'positional', origin: packaged }],
     { XDG_CACHE_HOME: temporary() }), /: nixpkgs github:no\/nixpkgs for its packages: cannot fetch:\nerror: cannot fetch$/);
 });
 
-test('a plugin reference whose dir is not in the fetched tree fails naming the profile, the reference and the dir', () => {
+test('a plugin reference whose dir is not in the fetched tree fails naming the profile, the reference and the dir', async () => {
   const tree = temporary();
   manifestProfile(tree, { name: 'stale', extension: { plugins: ['git+file:///moved?dir=missing'] } });
   reference('git+file:///stale-profile', tree);
@@ -801,7 +877,7 @@ test('a plugin reference whose dir is not in the fetched tree fails naming the p
   const cache = temporary();
   let thrown: unknown;
   try {
-    profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache });
+    await profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache });
   } catch (error) {
     thrown = error;
   }
@@ -810,16 +886,16 @@ test('a plugin reference whose dir is not in the fetched tree fails naming the p
     + 'the tree at rev 4cad7d5 has no directory missing');
   // Without a revision, the same; never the repository's root instead.
   reference('git+file:///moved?dir=missing', pluginTree, 'missing');
-  assert.throws(() => profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache }),
+  await assert.rejects(async () => profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache }),
     /: plugin git\+file:\/\/\/moved\?dir=missing: the tree has no directory missing$/);
   // Nor the last launch's store path, still there: the reference was fetched, and is wrong.
   plugin('missing', pluginTree);
-  profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache });
+  await profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache });
   reference('git+file:///moved?dir=missing', temporary(), 'missing');
-  assert.throws(() => profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache }), /the tree has no directory missing$/);
+  await assert.rejects(async () => profile.resolveProfile(info, [selection], { XDG_CACHE_HOME: cache }), /the tree has no directory missing$/);
 });
 
-test('without network, a reference uses its last store path, and says so', () => {
+test('without network, a reference uses its last store path, and says so', async () => {
   const tree = temporary();
   manifestProfile(tree, { name: 'remembered', extension: { plugins: ['git+file:///offline-plugin'] } });
   const pluginTree = temporary();
@@ -828,15 +904,15 @@ test('without network, a reference uses its last store path, and says so', () =>
   const env = { XDG_CACHE_HOME: temporary() };
   const selection = { source: 'variable', origin: 'git+file:///offline-profile', entry: { position: 1, count: 1 } };
   // The first launch says what keeps it waiting; a cached one says nothing.
-  const first = stderrOf(() => profile.resolveProfile(info, [selection], env));
+  const first = await stderrOf(() => profile.resolveProfile(info, [selection], env));
   assert.match(first, /^agent-distro profile: fetching git\+file:\/\/\/offline-profile …$/m);
-  assert.equal(stderrOf(() => profile.resolveProfile(info, [selection], env)), '');
+  assert.equal(await stderrOf(() => profile.resolveProfile(info, [selection], env)), '');
   // Nix can no longer fetch either.
   rmSync(join(bin, 'refs', encodeURIComponent('git+file:///offline-profile')));
   rmSync(join(bin, 'refs', encodeURIComponent('git+file:///offline-plugin')));
   let resolved: { name: string; plugins: string[] } = { name: '', plugins: [] };
-  const noted = stderrOf(() => {
-    resolved = profile.resolveProfile(info, [selection], env);
+  const noted = await stderrOf(async () => {
+    resolved = await profile.resolveProfile(info, [selection], env);
   });
   assert.equal(resolved.name, 'remembered');
   assert.deepEqual(resolved.plugins, [tree, pluginTree]);
@@ -852,12 +928,12 @@ test('without network, a reference uses its last store path, and says so', () =>
   assert.match(listed.stderr, /AI_PROFILE=git\+file:\/\/\/offline-profile \(entry 1 of 1\): cannot fetch; using /);
   // Gone from the store: nothing to fall back to.
   rmSync(tree, { recursive: true });
-  assert.throws(() => profile.resolveProfile(info, [selection], env), /offline-profile \(entry 1 of 1\): cannot fetch:\nerror: cannot fetch/);
+  await assert.rejects(async () => profile.resolveProfile(info, [selection], env), /offline-profile \(entry 1 of 1\): cannot fetch:\nerror: cannot fetch/);
   // Never fetched: likewise.
-  assert.throws(() => resolve({ source: 'variable', origin: 'git+file:///never' }), /AI_PROFILE=git\+file:\/\/\/never: cannot fetch:\nerror: cannot fetch/);
+  await assert.rejects(async () => resolve({ source: 'variable', origin: 'git+file:///never' }), /AI_PROFILE=git\+file:\/\/\/never: cannot fetch:\nerror: cannot fetch/);
 });
 
-test('a launch uses the profile in effect: its plugins, env, settings and packages', () => {
+test('a launch uses the profile in effect: its plugins, env, settings and packages', async () => {
   const own = plugin('own');
   const repo = temporary();
   mkdirSync(join(repo, '.git'));
@@ -947,7 +1023,7 @@ test('a launch uses the profile in effect: its plugins, env, settings and packag
   assert.equal(calls('eval'), evaluations);
 });
 
-test('a built profile\'s description is used by the runtime that wrote it, and no other', () => {
+test('a built profile\'s description is used by the runtime that wrote it, and no other', async () => {
   // A plugin root no reader can make sense of: only a description gets it
   // loaded, so the launch's outcome says which one was used.
   const root = temporary();
@@ -956,9 +1032,9 @@ test('a built profile\'s description is used by the runtime that wrote it, and n
   };
   const args = join(temporary(), 'args.json');
   writeFileSync(args, JSON.stringify({ harness: 'claude', bash: '/bin/sh', env: '/usr/bin/env', info }));
-  const launch = (reader: string) => {
+  const launch = async (reader: string) => {
     const built = builtProfile(temporary(), { name: 'pinned', reader, plugins: [{ root, description }] });
-    const resolved = profile.resolveProfile(info, [{ source: 'positional', origin: built }], { XDG_CACHE_HOME: temporary() });
+    const resolved = await profile.resolveProfile(info, [{ source: 'positional', origin: built }], { XDG_CACHE_HOME: temporary() });
     const run = spawnSync(process.execPath, [join(src, 'plugin/launch-cli.mjs'), args], {
       encoding: 'utf8',
       env: { PATH: process.env.PATH, XDG_CACHE_HOME: temporary(), AGENT_DISTRO_PROFILE: JSON.stringify(resolved) },
@@ -969,11 +1045,11 @@ test('a built profile\'s description is used by the runtime that wrote it, and n
     return { status: shell.status, launched: shell.stdout, stderr: shell.stderr };
   };
   // This runtime wrote it: the description reaches the harness.
-  const mine = launch(profile.runtimeReader);
+  const mine = await launch(profile.runtimeReader);
   assert.equal(mine.status, 0, mine.stderr);
   assert.match(mine.launched, /^--plugin-dir \S+\/agent-distro\/plugins\/sha256-\S+\/claude\/\S+\/out$/);
   // Another runtime's: the root is read instead, and is not a plugin.
-  const other = launch('reader-elsewhere');
+  const other = await launch('reader-elsewhere');
   assert.equal(other.status, 1);
   assert.match(other.stderr, /invalid Agent Plugin: plugin\.json is missing/);
 });
@@ -982,7 +1058,7 @@ test('a built profile\'s description is used by the runtime that wrote it, and n
 // the published schema — so the schema is checked against the one the resolver
 // validates. test/flake.nix passes the schema's path.
 if (schemaPath !== undefined) {
-  test('the published schema names exactly the extension members the resolver takes', () => {
+  test('the published schema names exactly the extension members the resolver takes', async () => {
     const schema = JSON.parse(readFileSync(schemaPath, 'utf8'));
     assert.deepEqual(Object.keys(schema.properties).sort(), [...profile.EXTENSION_MEMBERS].sort());
     assert.equal(schema.additionalProperties, false, 'the schema admits exactly those members');

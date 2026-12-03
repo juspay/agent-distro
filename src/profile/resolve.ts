@@ -31,7 +31,10 @@
  * cached. Its plugin references and packages are resolved at every launch,
  * since neither is pinned by the file: a reference follows its branch (Nix's
  * tarball TTL bounds the cost), and a package that is gone is fetched again,
- * from the binary cache only, as the updater does.
+ * from the binary cache only, as the updater does. A profile's plugin
+ * references are fetched together, so the slowest one sets the time, and
+ * settled in the profile's order, so the first that fails is the error a
+ * launch reports.
  *
  * A built profile is read, not evaluated: its `profile.json` names it and
  * carries its `env` and `settings`, its `plugins/<index>/root` symlinks name
@@ -56,7 +59,7 @@
  * package fetched from the binary cache. Every nix command, and every cache
  * hit or miss, is logged at debug.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, utimesSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isName, SOURCES, type InEffect, type Source } from '../listing.ts';
@@ -394,22 +397,59 @@ export function nixEnvironment(scrubbed = false): NodeJS.ProcessEnv {
 const nixJSON = (value: unknown) => `builtins.fromJSON ${JSON.stringify(JSON.stringify(value)).replaceAll('$', '\\$')}`;
 
 /**
+ * What a nix that could not even start says: no nix on PATH, or why it failed.
+ */
+function spawnFailure(what: string, error: NodeJS.ErrnoException): LaunchError {
+  const missing = error.code === 'ENOENT';
+  return new LaunchError(`${what}: ${missing ? 'nix is not on PATH' : error.message}`);
+}
+
+/** What a nix that ran printed and how it exited, as both runners see it. */
+type Ran = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string };
+
+/**
+ * What a nix that ran and failed says: its own message, or, when it printed
+ * none, how it exited and its last line of output.
+ */
+function nixFailure(what: string, { status, signal, stdout, stderr }: Ran): LaunchError {
+  const message = stderr.trim();
+  if (message) return new LaunchError(`${what}:\n${message}`);
+  const exit = signal ? `nix was killed by ${signal}` : `nix exited with code ${status}`;
+  const last = stdout.trim().split('\n').pop();
+  return new LaunchError(`${what}: ${exit} and printed no error${last ? `; its last output: ${last}` : ''}`);
+}
+
+/**
  * Run nix for its stdout; a failure is a LaunchError carrying nix's own
  * message, or, when it printed none, how it exited and its last line of output.
  */
 function nix(args: string[], what: string, env: NodeJS.ProcessEnv = nixEnvironment()): string {
   log.profile.debug(`running nix ${args.join(' ')}`);
   const result = spawnSync('nix', args, { encoding: 'utf8', maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'], env });
-  if (result.error) {
-    const missing = (result.error as NodeJS.ErrnoException).code === 'ENOENT';
-    throw new LaunchError(`${what}: ${missing ? 'nix is not on PATH' : result.error.message}`);
-  }
+  if (result.error) throw spawnFailure(what, result.error);
   if (result.status === 0) return result.stdout;
-  const message = result.stderr.trim();
-  if (message) throw new LaunchError(`${what}:\n${message}`);
-  const exit = result.signal ? `nix was killed by ${result.signal}` : `nix exited with code ${result.status}`;
-  const last = result.stdout.trim().split('\n').pop();
-  throw new LaunchError(`${what}: ${exit} and printed no error${last ? `; its last output: ${last}` : ''}`);
+  throw nixFailure(what, result);
+}
+
+/**
+ * `nix` as a promise: the loop is free while it runs, so commands started
+ * together do their work together.
+ */
+function nixAsync(args: string[], what: string, env: NodeJS.ProcessEnv = nixEnvironment()): Promise<string> {
+  log.profile.debug(`running nix ${args.join(' ')}`);
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const child = spawn('nix', args, { stdio: ['ignore', 'pipe', 'pipe'], env });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  child.on('error', (error: NodeJS.ErrnoException) => reject(spawnFailure(what, error)));
+  // `close`, not `exit`: by then every byte the command printed is in.
+  child.on('close', (status, signal) => {
+    if (status === 0) resolve(stdout);
+    else reject(nixFailure(what, { status, signal, stdout, stderr }));
+  });
+  return promise;
 }
 
 /**
@@ -427,18 +467,27 @@ export function prefetch(reference: string, what: string): string {
 
 type Tree = NonNullable<ReturnType<typeof prefetchedTree>>;
 
-/** What nix fetched `reference` to, `dir` unchecked. */
-function prefetched(reference: string, what: string): Tree {
-  const text = nix(prefetchArgs(reference), `${what}: cannot fetch`);
-  let tree: Tree | null;
+/** The tree `nix flake prefetch --json` printed, `dir` unchecked. */
+function treeOf(text: string, what: string): Tree {
+  let found: Tree | null;
   try {
-    tree = prefetchedTree(JSON.parse(text));
+    found = prefetchedTree(JSON.parse(text));
   } catch (error) {
     log.profile.debug(`nix flake prefetch printed unreadable JSON: ${(error as Error).message}`);
-    tree = null;
+    found = null;
   }
-  if (tree === null) throw new LaunchError(`${what}: nix flake prefetch gave no store path`);
-  return tree;
+  if (found === null) throw new LaunchError(`${what}: nix flake prefetch gave no store path`);
+  return found;
+}
+
+/** What nix fetched `reference` to, `dir` unchecked. */
+function prefetched(reference: string, what: string): Tree {
+  return treeOf(nix(prefetchArgs(reference), `${what}: cannot fetch`), what);
+}
+
+/** `prefetched`, without blocking the loop: for references fetched together. */
+async function prefetchedAsync(reference: string, what: string): Promise<Tree> {
+  return treeOf(await nixAsync(prefetchArgs(reference), `${what}: cannot fetch`), what);
 }
 
 /** `tree`'s path, failing when its `dir` is not a directory of the fetched tree. */
@@ -460,34 +509,91 @@ function remembered(memory: string): string {
   }
 }
 
+/** Where a reference's last store path is remembered, and whether it is still in the store. */
+type Recall = { memory: string; last: string; stored: boolean };
+
+function recall(reference: string, cache: string): Recall {
+  const memory = join(cache, 'references', sha256(reference));
+  const last = remembered(memory);
+  return { memory, last, stored: isAbsolute(last) && existsSync(last) };
+}
+
+/** A fetch's answer, as a value: a batch settles them in the list's order. */
+type Answer = { tree: Tree } | { error: LaunchError };
+
+/** `fetch`'s answer as a value rather than a throw; every other failure is not the reference's. */
+function answer(fetch: () => Tree): Answer {
+  try {
+    return { tree: fetch() };
+  } catch (error) {
+    if (!(error instanceof LaunchError)) throw error;
+    return { error };
+  }
+}
+
+/**
+ * The path a remembered reference and its fetch settle to: the fetched tree's,
+ * written back; or, for a reference whose last store path is still in the
+ * store, that path, with a warning. A `dir` the fetched tree lacks is an error
+ * either way, never the last launch's tree. `recalled` is null without a
+ * cache: nothing to fall back on, nothing to write.
+ */
+function settled(recalled: Recall | null, outcome: Answer, what: string): string {
+  if ('tree' in outcome) {
+    const path = withDir(outcome.tree, what);
+    if (recalled !== null) writeAtomic(recalled.memory, path + '\n');
+    return path;
+  }
+  if (recalled === null || !recalled.stored) throw outcome.error;
+  log.profile.warn(`${what}: cannot fetch; using ${recalled.last}, from the last launch that could`);
+  log.profile.debug(outcome.error.message);
+  return recalled.last;
+}
+
 /**
  * `prefetch`, remembering the store path under the cache; when nix cannot
  * fetch (say, offline past the tarball TTL), the last one, if still in the
  * store, with a warning. A reference whose last store path is still there is
  * most likely fresh in nix's own cache, so only one that is not says it is
- * being fetched. A `dir` the fetched tree lacks is an error either way.
+ * being fetched.
  */
 function fetched(reference: string, what: string, cache: string | null): string {
   // No cache: fetched once per launch, which is all a launch needs.
   if (cache === null) return prefetch(reference, what);
-  const memory = join(cache, 'references', sha256(reference));
-  const last = remembered(memory);
-  const stored = isAbsolute(last) && existsSync(last);
-  let tree: Tree;
-  try {
-    const fetch = () => prefetched(reference, what);
-    tree = stored ? fetch() : slow(log.profile, `fetching ${reference}`, fetch);
-  } catch (error) {
+  const recalled = recall(reference, cache);
+  const fetch = () => prefetched(reference, what);
+  const outcome = answer(recalled.stored ? fetch : () => slow(log.profile, `fetching ${reference}`, fetch));
+  return settled(recalled, outcome, what);
+}
+
+/**
+ * Start fetching `reference` now, its answer a value: a batch starts every
+ * fetch before it awaits any, and judges the answers in the list's order.
+ */
+function startFetching(reference: string, what: string, announce: boolean): Promise<Answer> {
+  // A plain function returning a promise, not an async one: `slow` then says
+  // the fetch is running now, as it does for the one-at-a-time `fetched`.
+  const fetch = () => prefetchedAsync(reference, what);
+  const running = announce ? slow(log.profile, `fetching ${reference}`, fetch) : fetch();
+  return running.then((found): Answer => ({ tree: found }), (error: unknown): Answer => {
     if (!(error instanceof LaunchError)) throw error;
-    if (!stored) throw error;
-    log.profile.warn(`${what}: cannot fetch; using ${last}, from the last launch that could`);
-    log.profile.debug(error.message);
-    return last;
-  }
-  // Fetched, but without its `dir`: an error, not the last launch's tree.
-  const path = withDir(tree, what);
-  writeAtomic(memory, path + '\n');
-  return path;
+    return { error };
+  });
+}
+
+/**
+ * The plugin paths `entries` name, in their order: an absolute one as it is,
+ * every other fetched — all at once, so the slowest reference sets the time —
+ * and settled in the list's order, so the first one that fails is the error
+ * reported. Same paths, same order and same error as fetching them one after
+ * another; every reference is fetched at every launch, none reused.
+ */
+async function fetchedTogether(entries: string[], what: string, cache: string | null): Promise<string[]> {
+  const recalls = cache === null ? null : entries.map((entry) => recall(entry, cache));
+  const answers = await Promise.all(entries.map((entry, at) => (entry.startsWith('/') ? undefined
+    : startFetching(entry, `${what}: plugin ${entry}`, recalls !== null && !recalls[at]!.stored))));
+  return entries.map((entry, at) => (entry.startsWith('/') ? entry
+    : settled(recalls?.[at] ?? null, answers[at]!, `${what}: plugin ${entry}`)));
 }
 
 /** The evaluator of a profile's `packages` (EXTENSION's). */
@@ -747,12 +853,15 @@ function merge(lower: Resolved, upper: Resolved): Resolved {
 }
 
 /** The profile in effect: each of `stack` (from `select`) resolved, and composed bottom to top; null when there is none. */
-export function resolveProfile(info: Info, stack: Selection[], env: NodeJS.ProcessEnv): Resolved | null {
-  const resolved = stack.map((selection) => resolveOne(info, selection, env));
+export async function resolveProfile(info: Info, stack: Selection[], env: NodeJS.ProcessEnv): Promise<Resolved | null> {
+  // One at a time: the stack's own order is the order its errors are reported
+  // in, so a batch would make which one a launch reports depend on the network.
+  const resolved: Resolved[] = [];
+  for (const selection of stack) resolved.push(await resolveOne(info, selection, env));
   return resolved.length ? resolved.reduce(merge) : null;
 }
 
-function resolveOne(info: Info, selection: Selection, env: NodeJS.ProcessEnv): Resolved {
+async function resolveOne(info: Info, selection: Selection, env: NodeJS.ProcessEnv): Promise<Resolved> {
   const what = printable(label(selection));
   const kind = kindOf(selection, env);
   if (kind === null) {
@@ -787,7 +896,7 @@ function resolveOne(info: Info, selection: Selection, env: NodeJS.ProcessEnv): R
     profile = evaluated(file, info, cache, what, true);
   }
   const paths = realise(profile, what);
-  const plugins = profile.plugins.map((entry) => (entry.startsWith('/') ? entry : fetched(entry, `${what}: plugin ${entry}`, cache)));
+  const plugins = await fetchedTogether(profile.plugins, what, cache);
   return {
     name: profile.name, description: profile.description, source, origin,
     plugins, env: profile.env, settings: profile.settings, paths,
