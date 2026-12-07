@@ -11,7 +11,7 @@ terminal_session() {
     case "$argument" in
       --) break ;;
       --no-daemon|--remote|--remote=*|--help|-h|--version|-V) return 1 ;;
-      --config|-c|--enable|--disable|--model|-m|--profile|-p|--sandbox|-s|--ask-for-approval|-a|--cd|-C|--add-dir|--image|-i|--local-provider|--remote-auth-token-env)
+      --config|-c|--enable|--disable|--model|-m|--profile|-p|--sandbox|-s|--ask-for-approval|-a|--cd|-C|--add-dir|--image|-i|--local-provider|--remote-auth-token-env|--env)
         value=true ;;
       -*) ;;
       *)
