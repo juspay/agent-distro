@@ -57,6 +57,7 @@ assert record('data-cwd')['cwd'] == str(home / 'xdg/agent-distro/plugins/acme.sp
 # The same plugin from AGENT_DISTRO_PLUGINS, whose translation is made at launch.
 with tempfile.TemporaryDirectory() as launch, tempfile.TemporaryDirectory() as again:
     launch = os.path.realpath(launch)
+    trust(launch)
     listing = subprocess.run(
         ['claude', 'mcp', 'list'], cwd=launch, text=True, capture_output=True, timeout=180,
         env=env | {'FIXTURE_RECORDS': again, 'AGENT_DISTRO_PLUGINS': os.environ['AGENT_DISTRO_TEST_SPEC']})

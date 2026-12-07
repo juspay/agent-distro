@@ -28,6 +28,28 @@ session.parent.mkdir()
 session.write_text('session sentinel\n')
 preserved = {path: path.read_bytes() for path in [settings, credentials, session]}
 
+# Claude Code 2.1.337 health-checks user, plugin and managed MCP servers only
+# in a folder whose trust dialog was accepted, and reports the rest as
+# `Not checked (folder not trusted; run \`claude\` here)` — the trust is per
+# folder, in `projects[<path>].hasTrustDialogAccepted` of this config file, and
+# a test cannot answer the dialog. Record the acceptance a user's first launch
+# here would, for the folder these launches run in.
+trusted = config_dir / '.claude.json'
+trusted.write_text(json.dumps({'projects': {os.getcwd(): {'hasTrustDialogAccepted': True}}}) + '\n')
+
+
+def trust(path):
+    """Accept the trust dialog for `path`, as a user's first launch there does.
+
+    A launch in another folder (`cwd=`) needs this for that folder: outside a
+    trusted one Claude Code starts no user or plugin MCP server at all.
+    """
+    state = json.loads(trusted.read_text())
+    projects = state.setdefault('projects', {})
+    for name in {str(path), os.path.realpath(path)}:
+        projects.setdefault(name, {})['hasTrustDialogAccepted'] = True
+    trusted.write_text(json.dumps(state) + '\n')
+
 
 def run(*args, launcher='claude', plugins=None):
     # `plugins` is AGENT_DISTRO_PLUGINS for this launch only.
