@@ -9,9 +9,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "36c2183cc060813fdd4259c8e7f536fef929ae1b",
-      "url": "https://github.com/sadjow/codex-cli-nix/archive/36c2183cc060813fdd4259c8e7f536fef929ae1b.tar.gz",
-      "hash": "sha256-rGiD0Lyd9Dz0i4QA7dnSLcOQ1aNuugSffBTJvZ946QU="
+      "revision": "154f2d9382d1749fb67b2178a0c1ed5686229d13",
+      "url": "https://github.com/sadjow/codex-cli-nix/archive/154f2d9382d1749fb67b2178a0c1ed5686229d13.tar.gz",
+      "hash": "sha256-r5dJXALyUcjlQjprNXD/V3YFfDKBIUXehL8DgWg2Xk0="
     }
   },
   "version": 8
