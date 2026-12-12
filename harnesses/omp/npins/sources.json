@@ -11,10 +11,10 @@
       "version_upper_bound": null,
       "release_prefix": null,
       "submodules": false,
-      "version": "v19.4.9",
-      "revision": "67e3ac158b31c811b126d7e0e201ce62c60001b7",
-      "url": "https://api.github.com/repos/can1357/oh-my-pi/tarball/refs/tags/v19.4.9",
-      "hash": "sha256-zJj/R+18UlEyg1BL8lw6mJgPfhJKfV9oLgw5KHss2ok="
+      "version": "v19.5.1",
+      "revision": "1260b67459232c47a4bfacc979d95c929f6e3525",
+      "url": "https://api.github.com/repos/can1357/oh-my-pi/tarball/refs/tags/v19.5.1",
+      "hash": "sha256-EIqEQER7HAUi4mpBvoUUlnqxxy1TnQ20adB76kC5CwI="
     }
   },
   "version": 8
