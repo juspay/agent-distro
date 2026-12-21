@@ -54,11 +54,11 @@
     "kolu": {
       "flake": false,
       "locked": {
-        "lastModified": 1797794237,
-        "narHash": "sha256-Cc6D6QhslJQlWSRpI5X4zPhIdIXxesPWyrdGo7mDob0=",
+        "lastModified": 1797867910,
+        "narHash": "sha256-7Ja6aC3VIf6YmSnq7Y2nq8nTUL0WeW+2DiLhxGh6AlE=",
         "owner": "juspay",
         "repo": "kolu",
-        "rev": "248d35332ecd5565bff63d0aa46a2500e8bc6283",
+        "rev": "746c23509f112d8d250c08b0bf1e24d5bfdbb6ab",
         "type": "github"
       },
       "original": {
