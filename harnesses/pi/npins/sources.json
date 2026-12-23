@@ -9,9 +9,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "53fd22b4386672c9443d31be613ed5e6855065d2",
-      "url": "https://github.com/sadjow/pi-nix/archive/53fd22b4386672c9443d31be613ed5e6855065d2.tar.gz",
-      "hash": "sha256-r7YdrK1qS2ZDP+ApM/+c9yO/gbDweC81Yfkn9m5oPA0="
+      "revision": "8104c589acb560d390e3322269fa0298d40f95f3",
+      "url": "https://github.com/sadjow/pi-nix/archive/8104c589acb560d390e3322269fa0298d40f95f3.tar.gz",
+      "hash": "sha256-0okyCP6v8Ql3BjcKpzlrUu+o/fuGgiJ7gzpnSEN668M="
     }
   },
   "version": 8
