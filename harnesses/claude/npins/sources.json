@@ -9,9 +9,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "ebf398901699f0370c91c51baf6a8e460bd3dc62",
-      "url": "https://github.com/sadjow/claude-code-nix/archive/ebf398901699f0370c91c51baf6a8e460bd3dc62.tar.gz",
-      "hash": "sha256-0qjYiq+Pv8doxPmH5+ITSX2uDJVgiQLGg287gXNFBIc="
+      "revision": "72d81fd7fd858478ac46857caa01696ffc5c88d7",
+      "url": "https://github.com/sadjow/claude-code-nix/archive/72d81fd7fd858478ac46857caa01696ffc5c88d7.tar.gz",
+      "hash": "sha256-qrPO6CJqIOCipTU0kNxZoFE9YNwmC+EI1GQHPbYUCCQ="
     }
   },
   "version": 8
