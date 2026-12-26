@@ -125,15 +125,21 @@ def odu_reference(path: pathlib.Path) -> str:
     return found[0]
 
 
-def read_entry(path: pathlib.Path) -> tuple:
-    """(entry, None), or (None, what is wrong with it)."""
+def read_entry(path: pathlib.Path, rev_required: bool = True) -> tuple:
+    """(entry, None), or (None, what is wrong with it).
+
+    The first entries on the branch were written before `rev` was: `{ ia,
+    ca? }`, a Mac's with a `ca` too. A sweep reads them as entries like any
+    other (`rev_required=False`); a hold never does, since it holds a revision
+    by what its entries say they are."""
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as error:
         return None, f"cannot be read as JSON: {error}"
-    if not isinstance(data, dict) or not {"rev", "ia"} <= set(data) <= {"rev", "ia", "ca"}:
+    required = {"rev", "ia"} if rev_required else {"ia"}
+    if not isinstance(data, dict) or not required <= set(data) <= {"rev", "ia", "ca"}:
         return None, "is not { rev, ia, ca? }"
-    if not isinstance(data["rev"], str) or not FULL_REV.fullmatch(data["rev"]):
+    if "rev" in data and not (isinstance(data["rev"], str) and FULL_REV.fullmatch(data["rev"])):
         return None, f"rev {data['rev']!r} is not a full revision"
     for form in ("ia", "ca"):
         if form in data and not (isinstance(data[form], str) and STORE_PATH.fullmatch(data[form])):
@@ -279,7 +285,7 @@ def sweep(args) -> int:
         # The publisher names no key, system or entry with a leading dot.
         if any(part.startswith(".") for part in relative.parts) or not file.is_file():
             continue
-        entry, problem = read_entry(file)
+        entry, problem = read_entry(file, rev_required=False)
         if problem:
             cannot_tell(f"{relative}: {problem}")
         entries[relative] = entry

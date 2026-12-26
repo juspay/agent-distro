@@ -82,9 +82,11 @@ class KeptBuilds(unittest.TestCase):
             'pusher': {'kind': 'odu'}, 'index': {'repo': 'example/distro', 'branch': 'list'}}))
 
     def entry(self, key, system, name, ia, ca=None, rev=None):
+        """An entry; `rev=False` writes the first form, from before `rev`."""
         path = self.index / key / system / f'{name}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        entry = {'rev': rev or (key if key != 'latest' else REV), 'ia': ia}
+        entry = {} if rev is False else {'rev': rev or (key if key != 'latest' else REV)}
+        entry['ia'] = ia
         if ca:
             entry['ca'] = ca
         path.write_text(json.dumps(entry))
@@ -167,6 +169,9 @@ class KeptBuilds(unittest.TestCase):
         half = self.entry('e' * 40, 'x86_64-linux', 'default', store('5'), store('8'))
         beside = self.entry('e' * 40, 'x86_64-linux', 'claude', store('1'), store('2'))
         latest = self.entry('latest', 'x86_64-linux', 'default', store('6'), store('7'))
+        # The first form, from before entries carried `rev`: swept like the rest.
+        old = self.entry('1' * 40, 'aarch64-darwin', 'vanilla', store('1'), store('2'), rev=False)
+        old_gone = self.entry('2' * 40, 'x86_64-linux', 'vanilla', store('6'), rev=False)
         stray = [self.index / 'README.md', self.index / 'd' / 'x.json', self.index / '.git/x/y/z.json',
                  self.index / ('d' * 40) / 'notes.json', self.index / 'f' / 'g' / 'h' / 'deep.json']
         for path in stray:
@@ -174,10 +179,10 @@ class KeptBuilds(unittest.TestCase):
             path.write_text('not an entry')
         result, output = self.sweep('--write')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, 'removed=3\n')
-        for path in [stays, mac, beside] + stray:
+        self.assertEqual(output, 'removed=4\n')
+        for path in [stays, mac, beside, old] + stray:
             self.assertTrue(path.exists(), path)
-        for path in [gone, half, latest]:
+        for path in [gone, half, latest, old_gone]:
             self.assertFalse(path.exists(), path)
         # The emptied directories go; one still holding something stays.
         self.assertFalse((self.index / 'latest').exists())
@@ -321,6 +326,8 @@ class KeptBuilds(unittest.TestCase):
             ('two odus', lambda env: self.odu([ODU, 'github:juspay/odu/' + 'd' * 40]), 'not one'),
             ('other revision', lambda env: self.entry(REV, 'x86_64-linux', 'claude', store('3'),
                                                       store('4'), rev=OTHER), 'claude.json'),
+            ('no revision', lambda env: self.entry(REV, 'x86_64-linux', 'claude', store('3'),
+                                                   store('4'), rev=False), 'claude.json'),
             ('plain http', lambda env: self.declare('http://cache.example/bucket'), 'not https'),
         ]:
             with self.subTest(name):
