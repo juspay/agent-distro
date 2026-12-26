@@ -2,9 +2,9 @@
   "pins": {
     "opencode-plugin-litellm": {
       "type": "Url",
-      "url": "https://registry.npmjs.org/opencode-plugin-litellm/-/opencode-plugin-litellm-1.13.1.tgz",
+      "url": "https://registry.npmjs.org/opencode-plugin-litellm/-/opencode-plugin-litellm-1.16.0.tgz",
       "unpack": true,
-      "hash": "sha256-KceiRegVKjU2uUX3e8JzwYM3tB+TxZF26LjRxXTQIJ0="
+      "hash": "sha256-0ptBzNRlWP/i1nwXodsetzIQbL1El2TjBd9xkGf+GSo="
     }
   },
   "version": 8
