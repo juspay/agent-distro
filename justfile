@@ -137,9 +137,13 @@ demo:
 # `result` — the pipeline's one out-link naming the package itself (`site`
 # leaves result-site, a website nobody substitutes). So `picker` carries
 # [metadata("odu:pin")]: a run on the default branch holds that closure under
-# juspay/agent-distro@main/<system>, past the bucket's 90-day retention, so
-# what consumers substitute stays served however long main goes between
-# pushes. A run on any other branch pushes as before and pins nothing.
+# juspay/agent-distro@main/<system>, past the bucket's retention, so what
+# consumers substitute stays served however long main goes between pushes. A
+# run on any other branch pushes as before and pins nothing. The content-
+# addressed entries on `ca-index` are held apart from this one: cache.yml's
+# publish job pins what `latest/` names and keep.yml the revisions
+# kept-builds.json keeps (juspay/agent-distro@latest/<system>,
+# juspay/agent-distro@<rev>/<system>).
 #
 # Both halves have to be true, and a run from a laptop fails the first: a node
 # pushes only when the coordinator's own odu serves the cache flake.nix names

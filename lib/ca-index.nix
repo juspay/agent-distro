@@ -21,6 +21,11 @@
 # .github/scripts/check-cache-config.py keeps it equal to this file and to
 # lib/cache.nix, the way flake.nix's `nixConfig` repeats lib/cache.nix's URL and
 # key.
+#
+# The publisher only adds entries. keep.yml removes the ones whose build the
+# cache no longer has, daily, and pins the revisions kept-builds.json keeps
+# (it and .github/scripts/kept-builds.py read this index's branch and repo from
+# the same binary-cache.json): an entry here is one a consumer can fetch.
 let
   repo = "juspay/agent-distro";
   branch = "ca-index";
