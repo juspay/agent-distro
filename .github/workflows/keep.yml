@@ -10,12 +10,14 @@
 #   * `hold` pins each revision kept-builds.json names, per system, under
 #     `<repo>@<rev>/<system>` — after fetching every closure from the cache
 #     alone, so what is pinned is what a consumer can fetch.
-#   * `sweep` drops every entry whose build the cache answers 404 for, and
-#     nothing on any other answer. A kept revision losing an entry fails it.
+#   * `sweep` removes every entry whose build the cache answers 404 for. It
+#     removes nothing at all when any answer is something else, when it would
+#     leave no entry, or when a kept revision is not whole.
 #
-# .github/scripts/kept-builds.py is all of the logic; the cache, its key, the
-# index branch and the odu it pushes with are read from binary-cache.json and
-# plugin.json, never spelled here.
+# .github/scripts/kept-builds.py is all of the logic, the branch's fetch and
+# push included; every job here is a checkout and one of its subcommands. The
+# cache, its key, the index branch and the odu it pushes with are read from
+# binary-cache.json and plugin.json, never spelled here.
 name: Keep
 
 on:
@@ -32,8 +34,7 @@ on:
     - cron: "23 5 * * *"
   workflow_dispatch:
 
-# One run per ref at a time, and never one cut short: a sweep stopped between
-# its probes and its push leaves nothing behind, but a hold stopped mid-push
+# One run per ref at a time, and never one cut short: a hold stopped mid-push
 # is a pin not placed.
 concurrency:
   group: keep-${{ github.ref }}
@@ -52,15 +53,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Put the list's tree in a directory
-        id: list
-        run: |
-          set -euo pipefail
-          git fetch --quiet --depth=1 origin "$(jq -r .index.branch binary-cache.json)"
-          mkdir "$RUNNER_TEMP/list"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/list"
-          echo "directory=$RUNNER_TEMP/list" >> "$GITHUB_OUTPUT"
-
       - name: Check kept-builds.json
         run: python3 .github/scripts/kept-builds.py check
 
@@ -68,9 +60,7 @@ jobs:
       # list has no entry for fails here: its build is already out of reach.
       - name: Plan the holds
         id: plan
-        env:
-          INDEX: ${{ steps.list.outputs.directory }}
-        run: python3 .github/scripts/kept-builds.py plan --index "$INDEX" >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/kept-builds.py plan
 
   hold:
     needs: plan
@@ -102,133 +92,50 @@ jobs:
           extra_nix_config: |
             accept-flake-config = true
 
-      - name: Put the list's tree in a directory
-        id: list
-        run: |
-          set -euo pipefail
-          git fetch --quiet --depth=1 origin "$(jq -r .index.branch binary-cache.json)"
-          mkdir "$RUNNER_TEMP/list"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/list"
-          echo "directory=$RUNNER_TEMP/list" >> "$GITHUB_OUTPUT"
+      # The declaration's own checks, the cache's https among them, before
+      # the push below sends the token anywhere — as cache.yml's `build` job
+      # runs them before its own.
+      - name: Check the cache config matches lib/cache.nix
+        run: python3 .github/scripts/check-cache-config.py
 
       # Fetch the whole closure from the cache alone, then pin it. The token
       # is in this step's environment, where odu reads it, and nowhere else.
       - name: Hold ${{ matrix.rev }} for ${{ matrix.system }}
         env:
           ODU_CACHE_TOKEN: ${{ secrets.ODU_CACHE_TOKEN }}
-          INDEX: ${{ steps.list.outputs.directory }}
           REV: ${{ matrix.rev }}
           SYSTEM: ${{ matrix.system }}
-        run: python3 .github/scripts/kept-builds.py hold --index "$INDEX" --rev "$REV" --system "$SYSTEM"
+        run: python3 .github/scripts/kept-builds.py hold --rev "$REV" --system "$SYSTEM"
 
-  # The sweep that writes: on main, outside a pull request. Its twin below is
-  # the same sweep removing nothing, so no job that can write runs anywhere
-  # else — a job's permissions cannot depend on its event.
-  #
-  # After `hold` whatever it did — ran, was skipped, or failed: an entry the
-  # cache no longer has is dead either way.
+  # The sweep runs after `hold` whatever it did — ran, was skipped, or failed:
+  # an entry the cache no longer has is dead either way. It is two jobs that
+  # differ by one flag, because a job's permissions cannot follow its event:
+  # only this one can write, and only on main. A pull request's ref is never
+  # `refs/heads/main`, so the ref alone says it.
   sweep:
     needs: [plan, hold]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The commit step pushes the list's branch with this credential.
+          # `sweep --push` pushes the list's branch with this credential.
           persist-credentials: true
 
-      - name: Put the list's tree in a directory
-        id: list
-        run: |
-          set -euo pipefail
-          branch=$(jq -r .index.branch binary-cache.json)
-          git fetch --quiet --depth=1 origin "$branch"
-          mkdir "$RUNNER_TEMP/list"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/list"
-          { echo "directory=$RUNNER_TEMP/list"
-            echo "branch=$branch"
-            echo "parent=$(git rev-parse FETCH_HEAD)"; } >> "$GITHUB_OUTPUT"
-
-      # Exit 1 (a kept revision lost an entry, or has none) still writes
-      # `removed`, and the step below commits the deletions; the job stays
-      # red. Exit 2 (the cache gave an answer that is not 200 or 404) writes
-      # `removed=0` and deleted nothing, so the step below does not run.
-      - name: Sweep the list
-        id: sweep
-        env:
-          INDEX: ${{ steps.list.outputs.directory }}
-        run: python3 .github/scripts/kept-builds.py sweep --index "$INDEX" --write
-
-      - name: Commit and push what the sweep removed
-        if: ${{ !cancelled() && steps.sweep.outputs.removed != '' && steps.sweep.outputs.removed != '0' }}
-        env:
-          INDEX: ${{ steps.list.outputs.directory }}
-          BRANCH: ${{ steps.list.outputs.branch }}
-          PARENT: ${{ steps.list.outputs.parent }}
-        run: |
-          set -euo pipefail
-          # The commit is written with plumbing from the swept tree alone, as
-          # the publisher writes the branch: the repository's own work tree is
-          # untouched, and a scratch index keeps the two apart.
-          GIT_DIR="$(cd "$(git rev-parse --git-dir)" && pwd)"
-          export GIT_DIR GIT_WORK_TREE="$INDEX" GIT_INDEX_FILE="$RUNNER_TEMP/sweep.git-index"
-          script="$GITHUB_WORKSPACE/.github/scripts/kept-builds.py"
-          parent=$PARENT
-          alarm=0
-          for attempt in 1 2 3 4 5; do
-            (cd "$INDEX" && git read-tree "$parent" && git add --all .)
-            tree=$(git write-tree)
-            if [ "$tree" = "$(git rev-parse "$parent^{tree}")" ]; then
-              echo "keep: $BRANCH already has none of the dead entries"
-              exit "$alarm"
-            fi
-            commit=$(git -c user.name='github-actions[bot]' \
-              -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-              commit-tree "$tree" -p "$parent" -m "chore($BRANCH): drop entries whose build the cache no longer has")
-            # Never forced: a branch that moved refuses this push, and the
-            # publisher's entries written meanwhile are swept on the new tip
-            # rather than overwritten.
-            if git push --quiet origin "$commit:refs/heads/$BRANCH"; then
-              echo "keep: pushed $commit to $BRANCH"
-              exit "$alarm"
-            fi
-            echo "keep: $BRANCH moved; sweeping its new tip (attempt $attempt)"
-            sleep 2
-            git fetch --quiet --depth=1 origin "$BRANCH"
-            parent=$(git rev-parse FETCH_HEAD)
-            rm -rf "$INDEX" && mkdir "$INDEX"
-            git archive "$parent" | tar -x -C "$INDEX"
-            status=0
-            python3 "$script" sweep --index "$INDEX" --write || status=$?
-            if [ "$status" -eq 2 ]; then exit 2; fi
-            if [ "$status" -ne 0 ]; then alarm=1; fi
-          done
-          echo "::error::cannot push the $BRANCH branch"
-          exit 1
+      - name: Sweep the list, and push what it removes
+        run: python3 .github/scripts/kept-builds.py sweep --push
 
   sweep-dry-run:
     name: sweep (dry run)
     needs: [plan, hold]
-    if: ${{ !cancelled() && !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Put the list's tree in a directory
-        id: list
-        run: |
-          set -euo pipefail
-          git fetch --quiet --depth=1 origin "$(jq -r .index.branch binary-cache.json)"
-          mkdir "$RUNNER_TEMP/list"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/list"
-          echo "directory=$RUNNER_TEMP/list" >> "$GITHUB_OUTPUT"
-
-      # What the sweep on main would remove, printed, with nothing removed.
       - name: Sweep the list, removing nothing
-        env:
-          INDEX: ${{ steps.list.outputs.directory }}
-        run: python3 .github/scripts/kept-builds.py sweep --index "$INDEX"
+        run: python3 .github/scripts/kept-builds.py sweep

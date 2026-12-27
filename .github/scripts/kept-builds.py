@@ -5,27 +5,31 @@ The index on the branch binary-cache.json names (`index`) says, per revision
 and system, where the package and each launcher are: the signed path (`ia`)
 and, off darwin, its content-addressed rewrite (`ca`):
 
-    <index>/<rev>/<system>/<name>.json     = {"rev": …, "ia": …, "ca": …}
-    <index>/latest/<system>/<name>.json    = {"rev": …, "ia": …, "ca": …}
+    <rev>/<system>/<name>.json     = {"rev": …, "ia": …, "ca": …}
+    latest/<system>/<name>.json    = {"rev": …, "ia": …, "ca": …}
 
 The publisher (kolu's `publish-closure` action) writes those entries and never
 removes one, and it pins none of their paths. The cache evicts a path once its
-retention has run out and no pin holds it, so an entry outlives its build and
+retention has run out and nothing holds it, so an entry outlives its build and
 the build somebody fixed on goes with every other. This script is the other
-half, one subcommand per workflow step:
+half, and all of its logic:
 
-    check  — kept-builds.json is well formed. Offline.
-    plan   — every kept revision, with every system the index has for it, as
-             the matrix of the `hold` job.
-    hold   — fetch one revision's closures for one system from this cache
-             alone, as a consumer does, then pin them under
-             `<repo>@<rev>/<system>` (`<repo>@latest/<system>` with
-             `--latest`). What gets pinned is what was just fetched whole.
-    sweep  — ask the cache for every path the index names, and drop the
-             entries whose build it no longer has. Only a 404 drops anything.
+    check         — kept-builds.json is well formed. Offline.
+    plan          — every kept revision, with every system the list has for
+                    it: the matrix of the `hold` job.
+    hold          — fetch one revision's closures for one system from this
+                    cache alone, as a consumer does, then pin them under
+                    `<repo>@<rev>/<system>` (`<repo>@latest/<system>` with
+                    `--latest`). What gets pinned is what was just fetched.
+    sweep         — ask the cache for every path the list names, and report
+                    the entries whose build it no longer has.
+    sweep --push  — the same, then commit the list's tip minus exactly those
+                    entries and push it, never forced.
 
-The cache, its keys and the repository are binary-cache.json's, and odu is the
-one pinned reference plugin.json names: nothing here is a second spelling.
+Every subcommand but `check` reads the list's branch, fetched from `origin`;
+`--index DIR` reads a tree on disk instead. `--root DIR` is the repository:
+its binary-cache.json (the cache, its keys, the index), kept-builds.json,
+plugin.json (the one pinned odu) and its git `origin`. Nothing is spelled here.
 """
 import argparse
 import concurrent.futures
@@ -35,11 +39,13 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# Where an entry is, and the one place that says so.
+ENTRY = re.compile(r"([^/]+)/([^/]+)/[^/]+\.json")
 STORE_PATH = re.compile(r"/nix/store/([0-9a-z]{32})-[^/]+")
 FULL_REV = re.compile(r"[0-9a-f]{40}")
 # The one odu this repository runs, at a full revision: a reference without
@@ -50,6 +56,10 @@ ODU = re.compile(r"github:juspay/odu/[0-9a-f]{40}")
 USER_AGENT = "agent-distro-kept-builds"
 PROBE_TIMEOUT = 30
 PROBES = 8
+# How many times a push refused because the branch moved starts over.
+ATTEMPTS = 5
+BOT = ["-c", "user.name=github-actions[bot]",
+       "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
 THERE, GONE = "there", "gone"
 
 
@@ -65,8 +75,18 @@ def read_json(path: pathlib.Path):
         die(f"{path.name}: cannot be read as JSON: {error}")
 
 
-def kept_revisions(path: pathlib.Path) -> list:
+def git(root: pathlib.Path, *args: str, stdin=None, env=None) -> str:
+    """What `git ARGS` prints in ROOT, or exit naming what git said."""
+    result = subprocess.run(["git", "-C", str(root), *args], input=stdin,
+                            capture_output=True, text=True, env=env)
+    if result.returncode != 0:
+        die(f"git {' '.join(args)}: {result.stderr.strip() or result.returncode}")
+    return result.stdout
+
+
+def kept_revisions(root: pathlib.Path) -> list:
     """The revisions kept-builds.json keeps, or exit naming its first fault."""
+    path = root / "kept-builds.json"
     data = read_json(path)
     if not isinstance(data, dict) or set(data) != {"builds"}:
         die(f"{path.name}: must be an object with one key, `builds`")
@@ -90,28 +110,34 @@ def kept_revisions(path: pathlib.Path) -> list:
     return revisions
 
 
-def read_declaration(path: pathlib.Path) -> tuple:
-    """(cache URL, keys as one space-separated value, repository): the first
-    substituter, every trusted key and the index's repository."""
+def read_declaration(root: pathlib.Path) -> dict:
+    """The first substituter, every trusted key (one space-separated value),
+    and the index's repository and branch, from binary-cache.json."""
+    path = root / "binary-cache.json"
     data = read_json(path)
     try:
-        cache = data["substituters"][0]
-        keys = data["trustedPublicKeys"]
-        repo = data["index"]["repo"]
+        found = {"cache": data["substituters"][0], "keys": data["trustedPublicKeys"],
+                 "repo": data["index"]["repo"], "branch": data["index"]["branch"]}
     except (KeyError, IndexError, TypeError):
-        die(f"{path.name}: names no substituter, trustedPublicKeys and index.repo")
-    if not isinstance(cache, str) or not cache:
+        die(f"{path.name}: names no substituter, trustedPublicKeys and index {{ repo, branch }}")
+    if not isinstance(found["cache"], str) or not found["cache"]:
         die(f"{path.name}: its first substituter is not a URL")
+    keys = found["keys"]
     if not isinstance(keys, list) or not keys or \
             not all(isinstance(key, str) and key and " " not in key for key in keys):
         die(f"{path.name}: trustedPublicKeys is not a list of keys")
-    if not isinstance(repo, str) or not re.fullmatch(r"[^/\s]+/[^/\s]+", repo):
-        die(f"{path.name}: index.repo {repo!r} is not owner/name")
-    return cache.rstrip("/"), " ".join(keys), repo
+    if not isinstance(found["repo"], str) or not re.fullmatch(r"[^/\s]+/[^/\s]+", found["repo"]):
+        die(f"{path.name}: index.repo {found['repo']!r} is not owner/name")
+    if not isinstance(found["branch"], str) or not found["branch"]:
+        die(f"{path.name}: index.branch is not a branch name")
+    found["cache"] = found["cache"].rstrip("/")
+    found["keys"] = " ".join(keys)
+    return found
 
 
-def odu_reference(path: pathlib.Path) -> str:
+def odu_reference(root: pathlib.Path) -> str:
     """The one pinned odu plugin.json names, which is the odu CI runs."""
+    path = root / "plugin.json"
     data = read_json(path)
     try:
         plugins = data["extensions"]["asia.nixos.agent-distro"]["plugins"]
@@ -125,19 +151,62 @@ def odu_reference(path: pathlib.Path) -> str:
     return found[0]
 
 
-def read_entry(path: pathlib.Path, rev_required: bool = True) -> tuple:
-    """(entry, None), or (None, what is wrong with it).
+def fetch(root: pathlib.Path, branch: str) -> str:
+    """The list branch's tip on `origin`, fetched: the commit every read and
+    every push of this run starts from."""
+    git(root, "fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{branch}")
+    return git(root, "rev-parse", "FETCH_HEAD").strip()
 
-    The first entries on the branch were written before `rev` was: `{ ia,
-    ca? }`, a Mac's with a `ca` too. A sweep reads them as entries like any
-    other (`rev_required=False`); a hold never does, since it holds a revision
-    by what its entries say they are."""
+
+def read_list(root: pathlib.Path, index, tip) -> list:
+    """Every entry in the list, as (path, key, system, text): from the commit
+    TIP, or from the directory INDEX when there is one. A file anywhere else
+    in the tree is not an entry, and is neither read nor touched."""
+    if index is not None:
+        files = sorted(path.relative_to(index).as_posix() for path in index.rglob("*") if path.is_file())
+        found = [path for path in files if ENTRY.fullmatch(path)]
+        texts = [(index / path).read_text() for path in found]
+    else:
+        blobs = {}
+        for record in git(root, "ls-tree", "-r", "-z", "--full-tree", tip).split("\0"):
+            if record:
+                meta, path = record.split("\t", 1)
+                _, kind, oid = meta.split()
+                if kind == "blob":
+                    blobs[path] = oid
+        found = sorted(path for path in blobs if ENTRY.fullmatch(path))
+        texts = blobs_of(root, [blobs[path] for path in found])
+    return [(path, *ENTRY.fullmatch(path).groups(), text) for path, text in zip(found, texts)]
+
+
+def blobs_of(root: pathlib.Path, oids: list) -> list:
+    """The contents of OIDS, in order, from one `git cat-file --batch`."""
+    result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
+                            input="".join(f"{oid}\n" for oid in oids).encode(), capture_output=True)
+    if result.returncode != 0:
+        die(f"git cat-file --batch: {result.stderr.decode().strip() or result.returncode}")
+    out, at, texts = result.stdout, 0, []
+    for oid in oids:
+        end = out.index(b"\n", at)
+        header = out[at:end].decode().split()
+        if len(header) != 3 or header[0] != oid or header[1] != "blob":
+            die(f"git cat-file --batch: {oid} answered {' '.join(header)!r}")
+        size = int(header[2])
+        texts.append(out[end + 1:end + 1 + size].decode())
+        at = end + 1 + size + 1
+    return texts
+
+
+def read_entry(text: str) -> tuple:
+    """(entry, None), or (None, what is wrong with it): `{ ia, ca?, rev? }`
+    with store paths, and a full revision when `rev` is there. The first
+    entries on the branch were written before `rev` was; what each reader asks
+    of `rev` beyond that is its own rule."""
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as error:
+        data = json.loads(text)
+    except json.JSONDecodeError as error:
         return None, f"cannot be read as JSON: {error}"
-    required = {"rev", "ia"} if rev_required else {"ia"}
-    if not isinstance(data, dict) or not required <= set(data) <= {"rev", "ia", "ca"}:
+    if not isinstance(data, dict) or "ia" not in data or not set(data) <= {"rev", "ia", "ca"}:
         return None, "is not { rev, ia, ca? }"
     if "rev" in data and not (isinstance(data["rev"], str) and FULL_REV.fullmatch(data["rev"])):
         return None, f"rev {data['rev']!r} is not a full revision"
@@ -152,26 +221,30 @@ def named(entry: dict) -> list:
 
 
 def check(args) -> int:
-    revisions = kept_revisions(args.kept)
-    print(f"kept-builds: {args.kept.name}: {len(revisions)} kept revision(s)")
+    revisions = kept_revisions(args.root)
+    print(f"kept-builds: kept-builds.json: {len(revisions)} kept revision(s)")
     return 0
 
 
 def plan(args) -> int:
-    """`matrix=[{rev, system}…]` for `$GITHUB_OUTPUT`. A kept revision the index
-    has no entry for is already lost to it, which is an alarm, not a skip."""
-    matrix, missing = [], []
-    for rev in kept_revisions(args.kept):
-        folder = args.index / rev
-        systems = sorted(system.name for system in folder.iterdir()
-                         if system.is_dir() and not system.name.startswith(".")
-                         and any(system.glob("*.json"))) if folder.is_dir() else []
-        if not systems:
-            missing.append(rev)
-        matrix += [{"rev": rev, "system": system} for system in systems]
+    """`matrix=[{rev, system}…]`, to `$GITHUB_OUTPUT` when there is one. A
+    kept revision the list has no entry for is already lost to it, which is
+    an alarm, not a skip."""
+    revisions = kept_revisions(args.root)
+    declaration = read_declaration(args.root)
+    tip = None if args.index else fetch(args.root, declaration["branch"])
+    systems = {}
+    for _, key, system, _ in read_list(args.root, args.index, tip):
+        systems.setdefault(key, set()).add(system)
+    missing = [rev for rev in revisions if rev not in systems]
     if missing:
         die(f"kept revision(s) {', '.join(missing)}: the list has no entry for it")
-    print("matrix=" + json.dumps(matrix, separators=(",", ":")))
+    line = "matrix=" + json.dumps([{"rev": rev, "system": system} for rev in revisions
+                                   for system in sorted(systems[rev])], separators=(",", ":"))
+    print(line)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
+            handle.write(line + "\n")
     return 0
 
 
@@ -185,33 +258,29 @@ def hold(args) -> int:
     # argument, never a line in a log.
     if not os.environ.get("ODU_CACHE_TOKEN", "").strip():
         die("ODU_CACHE_TOKEN is empty: a pin needs the bucket's write token")
-    if not FULL_REV.fullmatch(args.rev):
-        die(f"--rev {args.rev!r} is not a full revision")
-    if not args.system or "/" in args.system or args.system.startswith("."):
-        die(f"--system {args.system!r} cannot name an index directory")
-    cache, keys, repo = read_declaration(args.declaration)
-    # odu sends the token to <cache>/nix-cache-info as a Bearer header.
-    if urlsplit(cache).scheme != "https":
-        die(f"{cache} is not https: the push would send the write token in clear")
-    odu = odu_reference(args.plugin)
-    folder = args.index / args.rev / args.system
-    files = sorted(folder.glob("*.json")) if folder.is_dir() else []
-    if not files:
-        die(f"the list has no entry under {args.rev}/{args.system}")
+    declaration = read_declaration(args.root)
+    cache = declaration["cache"]
+    odu = odu_reference(args.root)
+    tip = None if args.index else fetch(args.root, declaration["branch"])
     paths = []
-    for file in files:
-        entry, problem = read_entry(file)
-        if entry is not None and entry["rev"] != args.rev:
-            problem = f"names revision {entry['rev']}, not {args.rev}"
+    for path, key, system, text in read_list(args.root, args.index, tip):
+        if key != args.rev or system != args.system:
+            continue
+        entry, problem = read_entry(text)
+        # An entry holds the revision its own `rev` says it is.
+        if entry is not None and entry.get("rev") != args.rev:
+            problem = f"names revision {entry.get('rev')!r}, not {args.rev}"
         if problem:
-            die(f"{file.relative_to(args.index)}: {problem}")
-        paths += [path for path in named(entry) if path not in paths]
-    name = f"{repo}@{'latest' if args.latest else args.rev}/{args.system}"
+            die(f"{path}: {problem}")
+        paths += [store for store in named(entry) if store not in paths]
+    if not paths:
+        die(f"the list has no entry under {args.rev}/{args.system}")
+    name = f"{declaration['repo']}@{'latest' if args.latest else args.rev}/{args.system}"
 
     print(f"kept-builds: fetching {len(paths)} closure(s) of {args.rev}/{args.system} "
           f"from {cache} alone")
     copy = subprocess.run(["nix", "copy", "--from", cache,
-                           "--option", "extra-trusted-public-keys", keys, *paths])
+                           "--option", "extra-trusted-public-keys", declaration["keys"], *paths])
     if copy.returncode != 0:
         die(f"nix copy --from {cache} exited {copy.returncode}: {name} is not pinned")
 
@@ -247,87 +316,126 @@ def ask(url: str) -> str:
         status = error.code
         error.close()
     # Whatever else went wrong is an answer nobody can read: a sweep that took
-    # it for a 404 would delete entries for a build that is there.
+    # it for a 404 would remove entries for a build that is there.
     except Exception as error:  # noqa: BLE001
         return f"no answer ({error})"
     return {200: THERE, 404: GONE}.get(status, f"HTTP {status}")
 
 
 def probe(cache: str, paths: list) -> dict:
-    """{path: THERE | GONE | why the cache could not say}. A narinfo is what a
-    substituter asks for first, so it is the question a consumer would ask."""
+    """{path: THERE | GONE | why the cache could not say}, one narinfo per
+    path. What the sweep stands on: one narinfo answers for the whole closure
+    under it, because the cache evicts no path that a path it still has refers
+    to. An entry's own paths are the only ones worth asking about."""
     urls = [f"{cache}/{STORE_PATH.fullmatch(path).group(1)}.narinfo" for path in paths]
     with concurrent.futures.ThreadPoolExecutor(PROBES) as pool:
         return dict(zip(paths, pool.map(ask, urls)))
 
 
-def sweep(args) -> int:
-    """Drop every entry naming a path the cache answers 404 for. Any other
-    answer leaves the whole list as it was (exit 2). A kept revision that lost
-    an entry, or has none, is exit 1 — after the deletions, since the entry is
-    dead either way."""
-    output = os.environ.get("GITHUB_OUTPUT")
+def dead_entries(cache: str, revisions: list, listed: list) -> list:
+    """The paths of the entries whose build the cache answers 404 for. Every
+    other outcome exits, and nothing is removed after any of them:
 
-    def report(removed: int):
-        if output:
-            with open(output, "a") as handle:
-                handle.write(f"removed={removed}\n")
-
-    def cannot_tell(message: str):
-        report(0)
-        die(f"{message}; the list is left as it was", 2)
-
-    revisions = kept_revisions(args.kept)
-    cache, _, _ = read_declaration(args.declaration)
+    * exit 2 — an entry that is not one, an answer that is neither 200 nor
+      404, a cache that does not answer as a cache, or a sweep that would
+      leave no entry at all: a working cache never says that while `latest`
+      is pinned.
+    * exit 1 — a kept revision with a dead entry, or with none. Its paths are
+      under a pin, so a 404 for one contradicts the cache's own state, and
+      nothing ever writes a removed entry back: this run's 404s are not to be
+      believed."""
     entries = {}
-    for file in sorted(args.index.glob("*/*/*.json")):
-        relative = file.relative_to(args.index)
-        # The publisher names no key, system or entry with a leading dot.
-        if any(part.startswith(".") for part in relative.parts) or not file.is_file():
-            continue
-        entry, problem = read_entry(file, rev_required=False)
+    for path, key, _, text in listed:
+        entry, problem = read_entry(text)
         if problem:
-            cannot_tell(f"{relative}: {problem}")
-        entries[relative] = entry
+            die(f"{path}: {problem}; nothing removed", 2)
+        entries[path] = (key, entry)
 
     # A bucket that is gone, or a URL that moved, answers 404 for everything:
     # the cache must first answer as a cache before its 404s mean anything.
     itself = ask(f"{cache}/nix-cache-info")
     if itself != THERE:
-        cannot_tell(f"{cache}/nix-cache-info: {itself}")
-    answers = probe(cache, sorted({path for entry in entries.values() for path in named(entry)}))
-    unknown = {path: answer for path, answer in answers.items() if answer not in (THERE, GONE)}
+        die(f"{cache}/nix-cache-info: {itself}; nothing removed", 2)
+    answers = probe(cache, sorted({store for _, entry in entries.values() for store in named(entry)}))
+    unknown = sorted((store, answer) for store, answer in answers.items() if answer not in (THERE, GONE))
+    for store, answer in unknown:
+        print(f"kept-builds: cannot tell whether the cache has {store}: {answer}", file=sys.stderr)
     if unknown:
-        for path, answer in sorted(unknown.items()):
-            print(f"kept-builds: cannot tell whether the cache has {path}: {answer}", file=sys.stderr)
-        cannot_tell(f"{len(unknown)} path(s) got no 200 or 404")
+        die(f"{len(unknown)} path(s) got no 200 or 404; nothing removed", 2)
 
-    dead = [relative for relative, entry in entries.items()
-            if any(answers[path] == GONE for path in named(entry))]
-    for relative in dead:
-        gone = [path for path in named(entries[relative]) if answers[path] == GONE]
-        print(f"kept-builds: dead: {relative} ({', '.join(gone)} not in the cache)")
-    if args.write:
-        for relative in dead:
-            (args.index / relative).unlink()
-            for folder in (relative.parent, relative.parent.parent):
-                if not any((args.index / folder).iterdir()):
-                    (args.index / folder).rmdir()
-    report(len(dead) if args.write else 0)
-    print(f"kept-builds: {len(dead)} of {len(entries)} entries dead"
-          f"{', removed' if args.write else ' (dry run: nothing removed)'}")
+    dead = [path for path, (_, entry) in entries.items()
+            if any(answers[store] == GONE for store in named(entry))]
+    for path in dead:
+        gone = [store for store in named(entries[path][1]) if answers[store] == GONE]
+        print(f"kept-builds: dead: {path} ({', '.join(gone)} not in the cache)")
+    if entries and len(dead) == len(entries):
+        die(f"the cache says every one of {len(entries)} entries is gone; nothing removed", 2)
 
-    alarm = False
-    keys = {relative.parts[0] for relative in entries}
+    keys = {key for key, _ in entries.values()}
+    alarms = []
     for rev in revisions:
-        lost = [str(relative) for relative in dead if relative.parts[0] == rev]
+        lost = [path for path in dead if entries[path][0] == rev]
         if lost:
-            print(f"kept-builds: kept revision {rev} lost {', '.join(lost)}", file=sys.stderr)
-            alarm = True
+            alarms.append(f"kept revision {rev} is not whole: {', '.join(lost)}")
         elif rev not in keys:
-            print(f"kept-builds: kept revision {rev}: the list has no entry for it", file=sys.stderr)
-            alarm = True
-    return 1 if alarm else 0
+            alarms.append(f"kept revision {rev}: the list has no entry for it")
+    for alarm in alarms:
+        print(f"kept-builds: {alarm}", file=sys.stderr)
+    if alarms:
+        die("a kept revision is not whole; nothing removed")
+    print(f"kept-builds: {len(dead)} of {len(entries)} entries dead")
+    return dead
+
+
+def without(root: pathlib.Path, tip: str, dead: list, branch: str) -> str:
+    """A commit on TIP whose tree is TIP's minus exactly DEAD, written in a
+    scratch index over an empty scratch work tree: no file of the list, and
+    nothing of the repository's own checkout, is ever on disk to go missing."""
+    with tempfile.TemporaryDirectory() as scratch:
+        empty = pathlib.Path(scratch) / "work"
+        empty.mkdir()
+        env = dict(os.environ, GIT_INDEX_FILE=str(pathlib.Path(scratch) / "index"))
+        scoped = ("--work-tree", str(empty))
+        git(root, *scoped, "read-tree", tip, env=env)
+        git(root, *scoped, "update-index", "--force-remove", "-z", "--stdin",
+            stdin="".join(f"{path}\0" for path in dead), env=env)
+        tree = git(root, *scoped, "write-tree", env=env).strip()
+    return git(root, *BOT, "commit-tree", tree, "-p", tip, "-m",
+               f"chore({branch}): drop {len(dead)} entries whose build the cache no longer has").strip()
+
+
+def sweep(args) -> int:
+    """Report the dead entries; with `--push`, remove exactly those from the
+    list's branch. A push refused on a branch that moved starts over on its
+    new tip; one refused on a branch that did not move is a failure, in git's
+    own words."""
+    if args.push and args.index:
+        die("--push sweeps the list's branch itself; --index is for reading a tree")
+    revisions = kept_revisions(args.root)
+    declaration = read_declaration(args.root)
+    branch = declaration["branch"]
+    tip = None if args.index else fetch(args.root, branch)
+    for attempt in range(1, ATTEMPTS + 1):
+        dead = dead_entries(declaration["cache"], revisions, read_list(args.root, args.index, tip))
+        if not args.push:
+            return 0
+        if not dead:
+            print(f"kept-builds: {branch} names no dead entry; nothing to push")
+            return 0
+        commit = without(args.root, tip, dead, branch)
+        pushed = subprocess.run(["git", "-C", str(args.root), "push", "--quiet", "origin",
+                                 f"{commit}:refs/heads/{branch}"], capture_output=True, text=True)
+        if pushed.returncode == 0:
+            print(f"kept-builds: pushed {commit} to {branch}, {len(dead)} entries removed")
+            return 0
+        moved = fetch(args.root, branch)
+        if moved == tip:
+            die(f"git push to {branch} refused, and the branch has not moved: "
+                f"{pushed.stderr.strip()}")
+        print(f"kept-builds: {branch} moved since it was swept; sweeping {moved} "
+              f"(attempt {attempt} of {ATTEMPTS})")
+        tip = moved
+    die(f"{branch} moved under each of {ATTEMPTS} attempts; nothing removed")
 
 
 def main(argv=None) -> int:
@@ -335,33 +443,30 @@ def main(argv=None) -> int:
     # output must not overtake the line that announced it.
     sys.stdout.reconfigure(line_buffering=True)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--declaration", type=pathlib.Path, default=ROOT / "binary-cache.json",
-                        help="the cache and index declaration (default: the repository's)")
-    common.add_argument("--kept", type=pathlib.Path, default=ROOT / "kept-builds.json",
-                        help="the kept revisions (default: the repository's)")
-    common.add_argument("--plugin", type=pathlib.Path, default=ROOT / "plugin.json",
-                        help="where the pinned odu is named (default: the repository's)")
+    common.add_argument("--root", type=pathlib.Path, default=ROOT,
+                        help="the repository: its declarations and its git origin (default: this one)")
+    listed = argparse.ArgumentParser(add_help=False)
+    listed.add_argument("--index", type=pathlib.Path,
+                        help="read the list from this tree instead of fetching its branch")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("check", parents=[common])
     p.set_defaults(run=check)
 
-    p = sub.add_parser("plan", parents=[common])
-    p.add_argument("--index", required=True, type=pathlib.Path, help="a checkout of the list's tree")
+    p = sub.add_parser("plan", parents=[common, listed])
     p.set_defaults(run=plan)
 
-    p = sub.add_parser("hold", parents=[common])
-    p.add_argument("--index", required=True, type=pathlib.Path)
+    p = sub.add_parser("hold", parents=[common, listed])
     p.add_argument("--rev", required=True)
     p.add_argument("--system", required=True)
     p.add_argument("--latest", action="store_true",
                    help="pin as <repo>@latest/<system>, the pin that moves with `latest/`")
     p.set_defaults(run=hold)
 
-    p = sub.add_parser("sweep", parents=[common])
-    p.add_argument("--index", required=True, type=pathlib.Path)
-    p.add_argument("--write", action="store_true", help="delete the dead entries")
+    p = sub.add_parser("sweep", parents=[common, listed])
+    p.add_argument("--push", action="store_true",
+                   help="remove the dead entries from the list's branch, and push it")
     p.set_defaults(run=sweep)
 
     args = parser.parse_args(argv)

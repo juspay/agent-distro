@@ -73,6 +73,15 @@ expected = {
     "extra-trusted-public-keys": cache["publicKey"],
 }
 failed = False
+# Every push to this cache carries the bucket's write token, and odu sends it
+# with its first request, to `<url>/nix-cache-info`: cache.yml's push step,
+# the publisher and .github/scripts/kept-builds.py all push to this URL, so a
+# plaintext one would put the token on the wire. Checked here, before any of
+# them runs.
+if not cache["url"].startswith("https://"):
+    print(f"lib/cache.nix: url {cache['url']!r} is not https: every push sends the write token to it",
+          file=sys.stderr)
+    failed = True
 for path in ["flake.nix", WORKFLOW, PAGES]:
     text = (root / path).read_text()
     for key, value in expected.items():
