@@ -331,44 +331,47 @@ class KeptBuilds(unittest.TestCase):
         self.assertEqual(self.tip(), before)
         self.assertEqual(cache.paths.count('/bucket/nix-cache-info'), 1)
 
-    def test_push_removes_nothing_unless_the_answer_is_believable(self):
-        def kept_dead(cache):
-            # A kept revision's dead entry beside an unrelated one: the 404
-            # contradicts the pin, so neither goes.
-            cache.there |= {'1' * 32, '2' * 32}
-            return [entry(REV, 'x86_64-linux', 'default', store('1'), store('2')),
-                    entry(REV, 'x86_64-linux', 'claude', store('1'), store('3')),
-                    entry('d' * 40, 'x86_64-linux', 'default', store('6'), store('7'))], 1, REV
+    def assert_push_moves_nothing(self, files, code, said):
+        self.origin()
+        self.publish(*files)
+        before = self.tip()
+        result = self.sweep('--push')
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertIn(said, result.stderr + result.stdout)
+        self.assertEqual(self.tip(), before)
 
-        def all_dead(cache):
-            self.keep([])
-            return [entry(OTHER, 'x86_64-linux', 'default', store('1'), store('2')),
-                    entry('latest', 'x86_64-linux', 'default', store('1'), store('2'))], 2, 'every one'
+    def test_push_removes_nothing_when_a_kept_revision_is_not_whole(self):
+        # A kept revision's dead entry beside an unrelated one: the 404
+        # contradicts the pin, so neither goes.
+        cache = self.serve()
+        cache.there |= {'1' * 32, '2' * 32}
+        self.assert_push_moves_nothing([
+            entry(REV, 'x86_64-linux', 'default', store('1'), store('2')),
+            entry(REV, 'x86_64-linux', 'claude', store('1'), store('3')),
+            entry('d' * 40, 'x86_64-linux', 'default', store('6'), store('7'))], 1, REV)
 
-        def cannot_tell(cache):
-            self.keep([])
-            cache.there |= {'1' * 32, '2' * 32}
-            cache.odd = {'7' * 32: 500}
-            return [entry(OTHER, 'x86_64-linux', 'default', store('1'), store('2')),
-                    entry('d' * 40, 'x86_64-linux', 'default', store('6'), store('7'))], 2, '500'
+    def test_push_removes_nothing_when_every_entry_would_go(self):
+        cache = self.serve()
+        self.keep([])
+        self.assert_push_moves_nothing([
+            entry(OTHER, 'x86_64-linux', 'default', store('1'), store('2')),
+            entry('latest', 'x86_64-linux', 'default', store('1'), store('2'))], 2, 'every one')
 
-        def nothing_dead(cache):
-            self.keep([])
-            cache.there |= {'1' * 32, '2' * 32}
-            return [entry(OTHER, 'x86_64-linux', 'default', store('1'), store('2'))], 0, 'no dead'
+    def test_push_removes_nothing_when_it_cannot_tell(self):
+        cache = self.serve()
+        self.keep([])
+        cache.there |= {'1' * 32, '2' * 32}
+        cache.odd = {'7' * 32: 500}
+        self.assert_push_moves_nothing([
+            entry(OTHER, 'x86_64-linux', 'default', store('1'), store('2')),
+            entry('d' * 40, 'x86_64-linux', 'default', store('6'), store('7'))], 2, '500')
 
-        for arrange in [kept_dead, all_dead, cannot_tell, nothing_dead]:
-            with self.subTest(arrange.__name__):
-                self.setUp()
-                cache = self.serve()
-                self.origin()
-                files, code, said = arrange(cache)
-                self.publish(*files)
-                before = self.tip()
-                result = self.sweep('--push')
-                self.assertEqual(result.returncode, code, result.stderr)
-                self.assertIn(said, result.stderr + result.stdout)
-                self.assertEqual(self.tip(), before)
+    def test_push_pushes_nothing_when_nothing_is_dead(self):
+        cache = self.serve()
+        self.keep([])
+        cache.there |= {'1' * 32, '2' * 32}
+        self.assert_push_moves_nothing([
+            entry(OTHER, 'x86_64-linux', 'default', store('1'), store('2'))], 0, 'no dead')
 
     # ── hold ─────────────────────────────────────────────────────────────
 

@@ -111,8 +111,8 @@ def kept_revisions(root: pathlib.Path) -> list:
 
 
 def read_declaration(root: pathlib.Path) -> dict:
-    """The first substituter, every trusted key (one space-separated value),
-    and the index's repository and branch, from binary-cache.json."""
+    """The first substituter, every trusted key, and the index's repository
+    and branch, from binary-cache.json."""
     path = root / "binary-cache.json"
     data = read_json(path)
     try:
@@ -131,7 +131,6 @@ def read_declaration(root: pathlib.Path) -> dict:
     if not isinstance(found["branch"], str) or not found["branch"]:
         die(f"{path.name}: index.branch is not a branch name")
     found["cache"] = found["cache"].rstrip("/")
-    found["keys"] = " ".join(keys)
     return found
 
 
@@ -158,25 +157,38 @@ def fetch(root: pathlib.Path, branch: str) -> str:
     return git(root, "rev-parse", "FETCH_HEAD").strip()
 
 
-def read_list(root: pathlib.Path, index, tip) -> list:
-    """Every entry in the list, as (path, key, system, text): from the commit
-    TIP, or from the directory INDEX when there is one. A file anywhere else
-    in the tree is not an entry, and is neither read nor touched."""
-    if index is not None:
-        files = sorted(path.relative_to(index).as_posix() for path in index.rglob("*") if path.is_file())
-        found = [path for path in files if ENTRY.fullmatch(path)]
-        texts = [(index / path).read_text() for path in found]
-    else:
-        blobs = {}
-        for record in git(root, "ls-tree", "-r", "-z", "--full-tree", tip).split("\0"):
-            if record:
-                meta, path = record.split("\t", 1)
-                _, kind, oid = meta.split()
-                if kind == "blob":
-                    blobs[path] = oid
-        found = sorted(path for path in blobs if ENTRY.fullmatch(path))
-        texts = blobs_of(root, [blobs[path] for path in found])
+def layout(paths) -> list:
+    """The paths among PATHS that are entries, sorted. A file anywhere else in
+    the tree is not an entry, and is neither read nor touched."""
+    return sorted(path for path in paths if ENTRY.fullmatch(path))
+
+
+def as_entries(found: list, texts: list) -> list:
     return [(path, *ENTRY.fullmatch(path).groups(), text) for path, text in zip(found, texts)]
+
+
+def in_directory(index: pathlib.Path) -> list:
+    """Every entry in the tree on disk at INDEX, as (path, key, system, text)."""
+    found = layout(path.relative_to(index).as_posix() for path in index.rglob("*") if path.is_file())
+    return as_entries(found, [(index / path).read_text() for path in found])
+
+
+def at_commit(root: pathlib.Path, tip: str) -> list:
+    """Every entry in the commit TIP, as (path, key, system, text)."""
+    blobs = {}
+    for record in git(root, "ls-tree", "-r", "-z", "--full-tree", tip).split("\0"):
+        if record:
+            meta, path = record.split("\t", 1)
+            _, kind, oid = meta.split()
+            if kind == "blob":
+                blobs[path] = oid
+    found = layout(blobs)
+    return as_entries(found, blobs_of(root, [blobs[path] for path in found]))
+
+
+def listed(args, branch: str) -> list:
+    """The list a report reads: `--index`'s tree, or the branch's tip."""
+    return in_directory(args.index) if args.index else at_commit(args.root, fetch(args.root, branch))
 
 
 def blobs_of(root: pathlib.Path, oids: list) -> list:
@@ -231,10 +243,8 @@ def plan(args) -> int:
     kept revision the list has no entry for is already lost to it, which is
     an alarm, not a skip."""
     revisions = kept_revisions(args.root)
-    declaration = read_declaration(args.root)
-    tip = None if args.index else fetch(args.root, declaration["branch"])
     systems = {}
-    for _, key, system, _ in read_list(args.root, args.index, tip):
+    for _, key, system, _ in listed(args, read_declaration(args.root)["branch"]):
         systems.setdefault(key, set()).add(system)
     missing = [rev for rev in revisions if rev not in systems]
     if missing:
@@ -261,9 +271,8 @@ def hold(args) -> int:
     declaration = read_declaration(args.root)
     cache = declaration["cache"]
     odu = odu_reference(args.root)
-    tip = None if args.index else fetch(args.root, declaration["branch"])
     paths = []
-    for path, key, system, text in read_list(args.root, args.index, tip):
+    for path, key, system, text in listed(args, declaration["branch"]):
         if key != args.rev or system != args.system:
             continue
         entry, problem = read_entry(text)
@@ -279,8 +288,8 @@ def hold(args) -> int:
 
     print(f"kept-builds: fetching {len(paths)} closure(s) of {args.rev}/{args.system} "
           f"from {cache} alone")
-    copy = subprocess.run(["nix", "copy", "--from", cache,
-                           "--option", "extra-trusted-public-keys", declaration["keys"], *paths])
+    copy = subprocess.run(["nix", "copy", "--from", cache, "--option", "extra-trusted-public-keys",
+                           " ".join(declaration["keys"]), *paths])
     if copy.returncode != 0:
         die(f"nix copy --from {cache} exited {copy.returncode}: {name} is not pinned")
 
@@ -414,11 +423,12 @@ def sweep(args) -> int:
     revisions = kept_revisions(args.root)
     declaration = read_declaration(args.root)
     branch = declaration["branch"]
-    tip = None if args.index else fetch(args.root, branch)
+    if not args.push:
+        dead_entries(declaration["cache"], revisions, listed(args, branch))
+        return 0
+    tip = fetch(args.root, branch)
     for attempt in range(1, ATTEMPTS + 1):
-        dead = dead_entries(declaration["cache"], revisions, read_list(args.root, args.index, tip))
-        if not args.push:
-            return 0
+        dead = dead_entries(declaration["cache"], revisions, at_commit(args.root, tip))
         if not dead:
             print(f"kept-builds: {branch} names no dead entry; nothing to push")
             return 0
@@ -432,9 +442,10 @@ def sweep(args) -> int:
         if moved == tip:
             die(f"git push to {branch} refused, and the branch has not moved: "
                 f"{pushed.stderr.strip()}")
-        print(f"kept-builds: {branch} moved since it was swept; sweeping {moved} "
-              f"(attempt {attempt} of {ATTEMPTS})")
         tip = moved
+        if attempt < ATTEMPTS:
+            print(f"kept-builds: {branch} moved since it was swept; sweeping {moved} "
+                  f"(attempt {attempt + 1} of {ATTEMPTS})")
     die(f"{branch} moved under each of {ATTEMPTS} attempts; nothing removed")
 
 
@@ -445,26 +456,26 @@ def main(argv=None) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=pathlib.Path, default=ROOT,
                         help="the repository: its declarations and its git origin (default: this one)")
-    listed = argparse.ArgumentParser(add_help=False)
-    listed.add_argument("--index", type=pathlib.Path,
-                        help="read the list from this tree instead of fetching its branch")
+    tree = argparse.ArgumentParser(add_help=False)
+    tree.add_argument("--index", type=pathlib.Path,
+                      help="read the list from this tree instead of fetching its branch")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("check", parents=[common])
     p.set_defaults(run=check)
 
-    p = sub.add_parser("plan", parents=[common, listed])
+    p = sub.add_parser("plan", parents=[common, tree])
     p.set_defaults(run=plan)
 
-    p = sub.add_parser("hold", parents=[common, listed])
+    p = sub.add_parser("hold", parents=[common, tree])
     p.add_argument("--rev", required=True)
     p.add_argument("--system", required=True)
     p.add_argument("--latest", action="store_true",
                    help="pin as <repo>@latest/<system>, the pin that moves with `latest/`")
     p.set_defaults(run=hold)
 
-    p = sub.add_parser("sweep", parents=[common, listed])
+    p = sub.add_parser("sweep", parents=[common, tree])
     p.add_argument("--push", action="store_true",
                    help="remove the dead entries from the list's branch, and push it")
     p.set_defaults(run=sweep)
