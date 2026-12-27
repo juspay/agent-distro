@@ -1,0 +1,8 @@
+{
+  "builds": [
+    {
+      "rev": "58cd33ffcf11adfc2539e82650e14ff3e3cb0be9",
+      "why": "olai: proven on Claude Code 2.1.347 and Codex 0.177.4"
+    }
+  ]
+}

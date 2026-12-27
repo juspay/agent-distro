@@ -2,8 +2,10 @@
 # repository writes. odu (github.com/juspay/odu) runs the checks themselves —
 # the justfile recipe tagged [metadata("ci")] and its dependency graph — and
 # posts one commit status per (recipe × platform). This workflow is what pushes
-# to the cache and the `ca-index` branch, because ODU_CACHE_TOKEN lives here,
-# so `just protect` keeps its contexts required on main beside odu's.
+# each build to the cache and publishes it on the `ca-index` branch, because
+# ODU_CACHE_TOKEN lives here, so `just protect` keeps its contexts required on
+# main beside odu's. keep.yml, the token's other user, keeps the revisions
+# kept-builds.json names and sweeps the branch; it gates nothing.
 name: Cache
 
 on:
@@ -143,6 +145,12 @@ jobs:
   # `ATTRIBUTE`), and one per harness launcher under the launcher's own flake
   # name — `agy`, `claude`, `codex`, `omp`, `opencode`, `pi`.
   #
+  # The action pins nothing, so on a push to main the last step here pins
+  # what `latest/` now names, under `juspay/agent-distro@latest/<system>`:
+  # the newest build stays fetchable for as long as it is the newest, however
+  # long main goes between pushes. Any older revision is held only if
+  # kept-builds.json names it (keep.yml).
+  #
   # Its own job, after the warm: the action's Nix has to be this job's only
   # Nix, and the signed closures `build` just pushed are what this job's builds
   # then substitute instead of compiling. The warm in `build` skips what
@@ -150,6 +158,10 @@ jobs:
   # package fetchable.
   publish:
     needs: build
+    # A push to main, stated once: it is what moves `latest/`, and so what
+    # moves the pin that holds it.
+    env:
+      MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     strategy:
       fail-fast: false
       matrix:
@@ -216,9 +228,26 @@ jobs:
           # No `rev`: the action keys each entry by the commit being published —
           # on a pull request its head, never the merge commit GitHub makes for
           # the run — which its own action.yml states once.
-          latest: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          latest: ${{ env.MAIN_PUSH }}
           smoke: ${{ steps.packages.outputs.smoke }}
           # The write token for the `kolu-r2` bucket, exported by the action as
           # `ODU_CACHE_TOKEN`. A fork pull request has no secret: the action
           # rewrites and smokes, and pushes and verifies nothing.
           odu-cache-token: ${{ secrets.ODU_CACHE_TOKEN }}
+
+      # Pin this system's entries for this commit as the `latest` pin, moved
+      # here from the build before it. kept-builds.py reads them from the
+      # list's branch, which the action has just pushed, and fetches their
+      # closures from the cache alone first; they are in this runner's store
+      # already, so the copy fetches nothing and the pin is what it adds. The
+      # token is in this step's environment, where odu reads it, and nowhere
+      # else.
+      - name: Pin what latest/ names
+        if: env.MAIN_PUSH == 'true'
+        env:
+          ODU_CACHE_TOKEN: ${{ secrets.ODU_CACHE_TOKEN }}
+          REV: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/kept-builds.py hold --rev "$REV" \
+            --system "$(nix config show system)" --latest
