@@ -15,7 +15,9 @@
 # and every revision kept-builds.json keeps (keep.yml), each placed only after
 # the whole closure was fetched from here alone; keep.yml's daily sweep removes
 # every other entry whose build has left (.github/scripts/kept-builds.py). So
-# the index names only closures this cache still has whole.
+# the index names only closures this cache still has whole — to within a day,
+# the sweep's interval: an unkept build that left since the last sweep is
+# still named until the next.
 #
 # It is odu's cache (`odu cache`): one bucket, read straight from the store it
 # lives in (`url` is that store's URL with the bucket as a path), and the server

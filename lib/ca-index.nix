@@ -24,8 +24,9 @@
 #
 # The publisher only adds entries. keep.yml removes the ones whose build the
 # cache no longer has, daily, and pins the revisions kept-builds.json keeps
-# (it and .github/scripts/kept-builds.py read this index's branch and repo from
-# the same binary-cache.json): an entry here is one a consumer can fetch.
+# (.github/scripts/kept-builds.py reads this index's branch and repo from the
+# same binary-cache.json): an entry here is one a consumer can fetch, to within
+# a day — a build that left since the last sweep is named until the next.
 let
   repo = "juspay/agent-distro";
   branch = "ca-index";
