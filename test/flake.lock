@@ -22,11 +22,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798573129,
-        "narHash": "sha256-+akzL40jdH0rJhOE1eeWabsnyaHXvb7yHxktn0v2xb4=",
+        "lastModified": 1798625128,
+        "narHash": "sha256-UJsOFe6Ii5MK8bjpIAvvWugGlc5MQIulBgBoJhVvVmI=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "20766afc95ef131102f8711d0f8f3b36afcb716d",
+        "rev": "92be9b8251824b857fdc27ace1b413b00a3a53d3",
         "type": "github"
       },
       "original": {
@@ -54,11 +54,11 @@
     "kolu": {
       "flake": false,
       "locked": {
-        "lastModified": 1798577341,
-        "narHash": "sha256-lei1Hi+3p9OAl20a+r9vzGkuF2cjiStBSHiK0HQXxxQ=",
+        "lastModified": 1798588961,
+        "narHash": "sha256-zB0QroAwxy9iPVDTmBEPUn0EjNG9aaTOzf8rH69mlSU=",
         "owner": "juspay",
         "repo": "kolu",
-        "rev": "06fef7a5d30aae5549b24f6ac0981fcafeaf99e1",
+        "rev": "40f0a2841e37a39171d73c1f6016d9a8f6530fe8",
         "type": "github"
       },
       "original": {
